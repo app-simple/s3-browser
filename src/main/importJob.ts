@@ -3,7 +3,7 @@ import { Upload } from '@aws-sdk/lib-storage'
 import type { S3Client } from '@aws-sdk/client-s3'
 import type { RemoteRef } from '@shared/types'
 import type { Lease } from './remote/pool'
-import { parentRemote, type RemoteFs } from './remote/types'
+import { isPlainName, parentRemote, type RemoteFs } from './remote/types'
 import type { QueueItem, RunContext } from './transferQueue'
 import { controllerFor } from './transferItems'
 
@@ -16,6 +16,9 @@ export interface ImportData {
 
 /** Uploads a stream of known size; injected so runImport needs no S3. */
 export type PutStream = (key: string, body: Readable, size: number, ctx: RunContext) => Promise<void>
+
+/** deeper than any real site; a server reporting a loop as plain folders stops here */
+const MAX_DEPTH = 64
 
 const cancelled = (): Error => Object.assign(new Error('Counting was cancelled'), { name: 'AbortError' })
 
@@ -37,11 +40,13 @@ export async function buildImportItems(
     items.push({ index: items.length, name: rel, size, data: { path, key: `${prefix}${rel}` } })
   }
 
-  async function walk(dir: string, base: string): Promise<void> {
+  async function walk(dir: string, base: string, depth = 0): Promise<void> {
     if (signal?.aborted) throw cancelled()
+    if (depth > MAX_DEPTH) throw new Error(`${dir} is nested deeper than ${MAX_DEPTH} folders`)
     for (const entry of await fs.list(dir)) {
+      if (!isPlainName(entry.name)) continue
       if (entry.type === 'link') skippedLinks++
-      else if (entry.type === 'folder') await walk(entry.path, base)
+      else if (entry.type === 'folder') await walk(entry.path, base, depth + 1)
       else add(entry.path, base, entry.size)
     }
   }

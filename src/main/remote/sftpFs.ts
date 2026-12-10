@@ -2,7 +2,7 @@ import { createHash } from 'node:crypto'
 import { Transform, pipeline, type Readable } from 'node:stream'
 import { Client, type SFTPWrapper, type Stats } from 'ssh2'
 import type { RemoteEntry } from '@shared/types'
-import { HostKeyMismatchError, UnknownHostKeyError, joinRemote, type RemoteFs } from './types'
+import { HostKeyMismatchError, UnknownHostKeyError, isPlainName, joinRemote, type RemoteFs } from './types'
 
 export interface SftpConfig {
   host: string
@@ -122,7 +122,7 @@ export async function openSftp(cfg: SftpConfig): Promise<RemoteFs> {
     async list(path) {
       const list = await request<{ filename: string; attrs: Stats }[]>((cb) => sftp.readdir(path, cb))
       return list
-        .filter((f) => f.filename !== '.' && f.filename !== '..')
+        .filter((f) => isPlainName(f.filename))
         .map((f) => {
           const type = typeOf(f.attrs)
           return {

@@ -54,6 +54,34 @@ describe('buildImportItems', () => {
     expect(items).toEqual([{ index: 0, name: 'report.pdf', size: 3, data: { path: '/data/report.pdf', key: 'report.pdf' } }])
   })
 
+  /** a server that answers whatever it likes */
+  const rogue = (list: RemoteFs['list']): RemoteFs => ({
+    list,
+    stat: async () => ({ type: 'folder', size: 0 }),
+    read: async () => Readable.from([]),
+    alive: () => true,
+    close: async () => undefined
+  })
+  const entry = (dir: string, name: string, type: 'file' | 'folder' = 'file') => ({
+    name,
+    path: `${dir}/${name}`,
+    type,
+    size: 1
+  })
+
+  it('skips names a server should never send, so no key leaves the chosen folder', async () => {
+    const fs = rogue(async (dir) =>
+      dir === '/www' ? ['ok.txt', '..', '.', '', '../../escape.txt', 'a/b.txt', 'nul\0.txt'].map((n) => entry(dir, n)) : []
+    )
+    const { items } = await buildImportItems(fs, [{ path: '/www', type: 'folder' }], 'site/')
+    expect(items.map((i) => i.data.key)).toEqual(['site/www/ok.txt'])
+  })
+
+  it('refuses folders nested without end instead of walking forever', async () => {
+    const fs = rogue(async (dir) => [entry(dir, 'd', 'folder')])
+    await expect(buildImportItems(fs, [{ path: '/www', type: 'folder' }], '')).rejects.toThrow('nested deeper than')
+  })
+
   it('stops planning when the signal aborts', async () => {
     const fs = await fsOf({ '/a/b.txt': 'b' })
     const controller = new AbortController()

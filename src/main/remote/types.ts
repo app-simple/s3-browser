@@ -39,6 +39,14 @@ export class HostKeyMismatchError extends Error {
   }
 }
 
+/**
+ * A name a listing may contain: one path segment. Anything else ("..", "a/b", NUL) only comes
+ * from a broken or hostile server and could steer paths and bucket keys elsewhere.
+ */
+export function isPlainName(name: string): boolean {
+  return name !== '' && name !== '.' && name !== '..' && !name.includes('/') && !name.includes('\0')
+}
+
 export function joinRemote(dir: string, name: string): string {
   return dir.endsWith('/') ? `${dir}${name}` : `${dir}/${name}`
 }

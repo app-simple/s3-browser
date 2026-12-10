@@ -1,7 +1,7 @@
 import { PassThrough, type Readable } from 'node:stream'
 import { Client, FileType, type FileInfo } from 'basic-ftp'
 import type { RemoteEntry } from '@shared/types'
-import { ConnectionLimitError, joinRemote, type RemoteFs } from './types'
+import { ConnectionLimitError, isPlainName, joinRemote, type RemoteFs } from './types'
 
 export interface FtpConfig {
   host: string
@@ -20,7 +20,7 @@ const IDLE_TIMEOUT_MS = 60_000
 
 export function entriesFromFtp(dir: string, list: FileInfo[]): RemoteEntry[] {
   return list
-    .filter((f) => f.name !== '.' && f.name !== '..')
+    .filter((f) => isPlainName(f.name))
     .map((f) => {
       const type = f.type === FileType.Directory ? 'folder' : f.type === FileType.SymbolicLink ? 'link' : 'file'
       return {
