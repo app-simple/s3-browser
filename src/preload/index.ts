@@ -12,7 +12,11 @@ import type {
   JobDoneEvent,
   JobRequest,
   PlanSummary,
-  QueueSnapshot
+  QueueSnapshot,
+  RemoteListResult,
+  ServerConnection,
+  ServerInput,
+  ServerTestResult
 } from '@shared/types'
 
 type EntryRef = { key: string; type: 'file' | 'folder' }
@@ -30,6 +34,20 @@ const api = {
     remove: (id: string) => call<void>('accounts:delete', id),
     test: (input: AccountInput) => call<string>('accounts:test', input),
     encryptionAvailable: () => call<boolean>('accounts:encryptionAvailable')
+  },
+  servers: {
+    list: () => call<ServerConnection[]>('servers:list'),
+    save: (input: ServerInput) => call<ServerConnection>('servers:save', input),
+    remove: (id: string) => call<void>('servers:delete', id),
+    test: (input: ServerInput) => call<ServerTestResult>('servers:test', input),
+    trustHostKey: (id: string, fingerprint: string) => call<void>('servers:trustHostKey', id, fingerprint),
+    pickKeyFile: () => call<string | null>('servers:pickKeyFile')
+  },
+  remote: {
+    /** without a path: the server's start folder */
+    list: (serverId: string, path?: string) => call<RemoteListResult>('remote:list', serverId, path),
+    /** while a server pane is open, one connection stays free for browsing */
+    setBrowsing: (serverId: string, active: boolean) => call<void>('remote:setBrowsing', serverId, active)
   },
   s3: {
     listBuckets: (accountId: string) => call<BucketInfo[]>('s3:listBuckets', accountId),
@@ -65,6 +83,8 @@ const api = {
     /** expand a transfer and check its targets; nothing runs until enqueue */
     plan: (req: JobRequest) => call<PlanSummary>('queue:plan', req),
     enqueue: (planId: string, mode: ConflictMode) => call<string>('queue:enqueue', planId, mode),
+    /** stop counting the files of the plan being made */
+    cancelPlan: () => call<void>('queue:cancelPlan'),
     list: () => call<QueueSnapshot>('queue:list'),
     pauseAll: () => call<void>('queue:pauseAll'),
     resumeAll: () => call<void>('queue:resumeAll'),

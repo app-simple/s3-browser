@@ -14,7 +14,9 @@ import * as s3 from './s3'
 import { servers } from './servers'
 import { createPrefixScanner } from './prefixScan'
 import { createJobFactory } from './jobFactory'
-import { parseJobRequest } from './jobRequest'
+import { parseJobRequest, remotePath, serverId } from './jobRequest'
+import { hostKeyArg, serverInput } from './remoteArgs'
+import { homedir } from 'node:os'
 import { createQueueService } from './queueService'
 import { createQueueStore } from './queueStore'
 import { isAppUrl } from './origin'
@@ -104,6 +106,43 @@ export function registerIpc(): void {
   wrap('accounts:test', (input: AccountInput) => s3.testConnectionInput(input))
   wrap('accounts:encryptionAvailable', () => store.encryptionAvailable())
 
+  // ---- servers (FTP, FTPS, SFTP) --------------------------------------
+  const { store: serverStore, remote } = servers()
+  wrap('servers:list', () => serverStore.list())
+  wrap('servers:save', async (input: unknown) => {
+    const saved = await serverStore.save(serverInput(input))
+    // new settings apply to new connections; running transfers finish on the old ones
+    remote.invalidate(saved.id)
+    return saved
+  })
+  wrap('servers:delete', (id: unknown) => {
+    const sid = serverId(id)
+    serverStore.remove(sid)
+    remote.invalidate(sid)
+  })
+  wrap('servers:test', (input: unknown) => remote.test(serverInput(input)))
+  wrap('servers:trustHostKey', (id: unknown, fingerprint: unknown) => {
+    const sid = serverId(id)
+    serverStore.setHostKey(sid, hostKeyArg(fingerprint))
+    remote.invalidate(sid)
+  })
+  wrap('servers:pickKeyFile', async () => {
+    const win = BrowserWindow.getFocusedWindow() ?? BrowserWindow.getAllWindows()[0]
+    const res = await dialog.showOpenDialog(win, {
+      title: 'Choose a private key',
+      defaultPath: join(homedir(), '.ssh'),
+      properties: ['openFile', 'showHiddenFiles']
+    })
+    return res.canceled ? null : res.filePaths[0]
+  })
+  wrap('remote:list', (id: unknown, path: unknown) =>
+    remote.browse(serverId(id), path === undefined || path === null ? undefined : remotePath(path))
+  )
+  wrap('remote:setBrowsing', (id: unknown, active: unknown) => {
+    if (typeof active !== 'boolean') throw new Error('Invalid browsing state')
+    remote.setBrowsing(serverId(id), active)
+  })
+
   // ---- buckets & objects ---------------------------------------------
   wrap('s3:listBuckets', (accountId: string) => s3.listBuckets(accountId))
   wrap('s3:createBucket', (accountId: string, name: string) => s3.createBucket(accountId, name))
@@ -148,6 +187,7 @@ export function registerIpc(): void {
   wrap('queue:enqueue', (planId: unknown, mode: unknown) =>
     queue.enqueue(jobId(planId), conflictMode(mode))
   )
+  wrap('queue:cancelPlan', () => queue.cancelPlan())
   wrap('queue:list', () => queue.snapshot())
   wrap('queue:pauseAll', () => queue.pauseAll())
   wrap('queue:resumeAll', () => queue.resumeAll())

@@ -3,6 +3,7 @@ import { join } from 'node:path'
 import { registerIpc } from './ipc'
 import { invalidateClient } from './s3'
 import { unlockAccountSecrets } from './store'
+import { servers } from './servers'
 import { isAppUrl } from './origin'
 
 const isDev = !app.isPackaged
@@ -68,6 +69,11 @@ app.whenReady().then(async () => {
     // the app still opens; connections without a secret ask for it again
     console.error('Could not unlock the stored secret keys', e)
   }
+  try {
+    await servers().store.unlock()
+  } catch (e) {
+    console.error('Could not unlock the stored server passwords', e)
+  }
   registerIpc()
   createWindow()
 
@@ -82,5 +88,6 @@ app.on('web-contents-created', (_e, contents) => {
 
 app.on('window-all-closed', () => {
   invalidateClient()
+  void servers().remote.closeAll()
   if (process.platform !== 'darwin') app.quit()
 })
