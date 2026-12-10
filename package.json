@@ -15,10 +15,12 @@
     "url": "https://github.com/app-simple/s3-browser.git"
   },
   "scripts": {
+    "predev": "install-electron",
     "dev": "electron-vite dev",
     "build": "npm run typecheck && electron-vite build",
     "typecheck": "tsc --noEmit -p tsconfig.node.json && tsc --noEmit -p tsconfig.web.json",
     "test": "vitest run",
+    "prepreview": "install-electron",
     "preview": "electron-vite preview",
     "dist": "npm run build && electron-builder",
     "dist:mac": "npm run build && electron-builder --mac",
@@ -37,13 +39,13 @@
     "@types/node": "^26.3.0",
     "@types/react": "^19.2.18",
     "@types/react-dom": "^19.2.5",
-    "@vitejs/plugin-react": "^5.2.0",
-    "electron": "^44.12.2",
+    "@vitejs/plugin-react": "^6.3.1",
+    "electron": "^45.7.0",
     "electron-builder": "^26.18.1",
     "electron-builder-squirrel-windows": "26.18.1",
-    "electron-vite": "^5.0.0",
+    "electron-vite": "^6.0.0",
     "typescript": "^7.0.2",
-    "vite": "^7.3.8",
+    "vite": "^8.4.2",
     "vitest": "^5.1.2"
   },
   "overrides": {
