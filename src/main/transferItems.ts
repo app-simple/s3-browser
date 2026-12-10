@@ -154,7 +154,7 @@ export async function buildCopyItems(
 }
 
 /** lib-storage wants an AbortController of its own; follow the queue's signal. */
-function controllerFor(signal: AbortSignal): AbortController {
+export function controllerFor(signal: AbortSignal): AbortController {
   const controller = new AbortController()
   if (signal.aborted) controller.abort()
   else signal.addEventListener('abort', () => controller.abort(), { once: true })
