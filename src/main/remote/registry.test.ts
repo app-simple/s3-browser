@@ -136,4 +136,33 @@ describe('remote registry', () => {
     await reg.test({ id: 's1', name: 'Web', protocol: 'ftp', host: 'example.com', port: 21, username: 'me', auth: 'password' })
     expect(ftpConfigs[0].password).toBe('pw')
   })
+
+  it('keeps a stored password for the same server when the port is left at the default', async () => {
+    const { reg, ftpConfigs } = registry([server()])
+    await reg.test({ id: 's1', name: 'Web', protocol: 'ftp', host: 'example.com', port: 0, username: 'me', auth: 'password' })
+    expect(ftpConfigs[0].password).toBe('pw')
+  })
+
+  it.each([
+    ['host', { host: 'elsewhere.example' }],
+    ['port', { port: 2121 }],
+    ['user', { username: 'someone' }],
+    ['protocol', { protocol: 'ftps' as const }]
+  ])('never sends a stored password to a server with another %s', async (_, change) => {
+    const { reg, ftpConfigs } = registry([server()])
+    const base = { id: 's1', name: 'Web', protocol: 'ftp' as const, host: 'example.com', port: 21, username: 'me' }
+    await reg.test({ ...base, auth: 'password', ...change })
+    expect(ftpConfigs[0].password).not.toBe('pw')
+  })
+
+  it('keeps a stored key passphrase only for the same key file', async () => {
+    const saved = server({ protocol: 'sftp', port: 22, auth: 'key', keyFile: '/k/id_ed25519', hasPassphrase: true })
+    const base = { id: 's1', name: 'Web', protocol: 'sftp' as const, host: 'example.com', port: 22, username: 'me' }
+    const same = registry([saved])
+    await same.reg.test({ ...base, auth: 'key', keyFile: '/k/id_ed25519' })
+    expect(same.sftpConfigs[0].passphrase).toBe('kp')
+    const other = registry([saved])
+    await other.reg.test({ ...base, auth: 'key', keyFile: '/k/other' })
+    expect(other.sftpConfigs[0].passphrase).toBeUndefined()
+  })
 })

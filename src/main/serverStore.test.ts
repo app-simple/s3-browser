@@ -48,6 +48,32 @@ describe('server store', () => {
     expect(store.get(saved.id)?.name).toBe('Renamed')
   })
 
+  it.each([
+    ['host', { host: 'elsewhere.example' }],
+    ['port', { port: 2222 }],
+    ['user', { username: 'someone' }],
+    ['protocol', { protocol: 'ftps' as const, port: 21 }]
+  ])('drops the stored password when the %s changes and no new one is given', async (_, change) => {
+    const d = dir()
+    const store = createServerStore(d, cipher())
+    const saved = await store.save(input())
+    const edited = await store.save(input({ id: saved.id, password: '', ...change }))
+    expect(edited.hasPassword).toBe(false)
+    expect(store.secrets(saved.id).password).toBeUndefined()
+    await createServerStore(d, cipher()).unlock()
+    const again = createServerStore(d, cipher())
+    await again.unlock()
+    expect(again.secrets(saved.id).password).toBeUndefined()
+  })
+
+  it('drops the stored key passphrase when the key file changes', async () => {
+    const store = createServerStore(dir(), cipher())
+    const saved = await store.save(input({ auth: 'key', keyFile: '/k/a', keyPassphrase: 'kp-secret' }))
+    const edited = await store.save(input({ id: saved.id, auth: 'key', keyFile: '/k/b', password: '' }))
+    expect(edited.hasPassphrase).toBe(false)
+    expect(store.secrets(saved.id).keyPassphrase).toBeUndefined()
+  })
+
   it('reads secrets back after unlock', async () => {
     const d = dir()
     const saved = await createServerStore(d, cipher()).save(input({ keyPassphrase: 'phrase' }))

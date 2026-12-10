@@ -11,6 +11,23 @@ export const DEFAULT_PORTS: Record<ServerProtocol, number> = {
   sftp: 22
 }
 
+type Endpoint = Pick<ServerInput, 'protocol' | 'host' | 'port' | 'username' | 'keyFile'>
+
+/**
+ * Which stored secrets may go with changed settings. A password belongs to one account on one
+ * server, so it is only reused while protocol, host, port and user stay the same; a passphrase
+ * belongs to one key file.
+ */
+export function reusableSecrets(before: Endpoint, after: Endpoint): { password: boolean; keyPassphrase: boolean } {
+  const port = (e: Endpoint): number => (e.port > 0 ? e.port : DEFAULT_PORTS[e.protocol])
+  const password =
+    before.protocol === after.protocol &&
+    before.host.trim() === after.host.trim() &&
+    port(before) === port(after) &&
+    before.username.trim() === after.username.trim()
+  return { password, keyPassphrase: (before.keyFile ?? '') === (after.keyFile ?? '') }
+}
+
 type ServerFields = Omit<ServerConnection, 'hasPassword' | 'hasPassphrase'>
 
 interface StoredServer extends ServerFields {
@@ -106,6 +123,7 @@ export function createServerStore(dir: string, cipher: SecretCipher) {
       const port = input.port > 0 ? input.port : DEFAULT_PORTS[input.protocol]
       // a key trusted for one address says nothing about another
       const sameAddress = existing && existing.host === host && existing.port === port
+      const reuse = existing ? reusableSecrets(existing, input) : { password: false, keyPassphrase: false }
       const hostKey =
         input.hostKey === null ? undefined : (input.hostKey ?? (sameAddress ? existing.hostKey : undefined))
 
@@ -123,17 +141,18 @@ export function createServerStore(dir: string, cipher: SecretCipher) {
         ...(input.encoding ? { encoding: input.encoding } : {}),
         ...(hostKey ? { hostKey } : {}),
         createdAt: existing?.createdAt ?? Date.now(),
-        password: password ?? existing?.password ?? null,
-        keyPassphrase: keyPassphrase ?? existing?.keyPassphrase ?? null
+        password: password ?? (reuse.password ? existing?.password : null) ?? null,
+        keyPassphrase: keyPassphrase ?? (reuse.keyPassphrase ? existing?.keyPassphrase : null) ?? null
       }
       data.servers = existing ? data.servers.map((s) => (s.id === id ? server : s)) : [...data.servers, server]
       write(data)
 
       const known = secrets.get(id) ?? {}
+      const nextPassword = input.password || (reuse.password ? known.password : undefined)
+      const nextPassphrase = input.keyPassphrase || (reuse.keyPassphrase ? known.keyPassphrase : undefined)
       secrets.set(id, {
-        ...known,
-        ...(input.password ? { password: input.password } : {}),
-        ...(input.keyPassphrase ? { keyPassphrase: input.keyPassphrase } : {})
+        ...(nextPassword ? { password: nextPassword } : {}),
+        ...(nextPassphrase ? { keyPassphrase: nextPassphrase } : {})
       })
       return view(server)
     },

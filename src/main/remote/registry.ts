@@ -1,5 +1,5 @@
 import type { RemoteListResult, ServerConnection, ServerInput, ServerTestResult } from '@shared/types'
-import { DEFAULT_PORTS, type ServerSecrets } from '../serverStore'
+import { DEFAULT_PORTS, reusableSecrets, type ServerSecrets } from '../serverStore'
 import type { FtpConfig } from './ftpFs'
 import { createPool, type Pool } from './pool'
 import type { SftpConfig } from './sftpFs'
@@ -137,14 +137,16 @@ export function createRemoteRegistry(deps: {
 
     async test(input) {
       const stored = input.id ? deps.getServer(input.id) : undefined
-      const kept = input.id ? deps.secrets(input.id) : {}
+      // stored secrets only go to the server they were saved for
+      const reuse = stored ? reusableSecrets(stored, input) : { password: false, keyPassphrase: false }
+      const kept = stored ? deps.secrets(stored.id) : {}
       const settings: Settings = {
         ...input,
         hostKey: input.hostKey === null ? undefined : (input.hostKey ?? stored?.hostKey)
       }
       const secrets: ServerSecrets = {
-        password: input.password || kept.password,
-        keyPassphrase: input.keyPassphrase || kept.keyPassphrase
+        password: input.password || (reuse.password ? kept.password : undefined),
+        keyPassphrase: input.keyPassphrase || (reuse.keyPassphrase ? kept.keyPassphrase : undefined)
       }
       let fs: RemoteFs
       try {
