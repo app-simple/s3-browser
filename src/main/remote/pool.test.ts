@@ -28,6 +28,18 @@ describe('pool', () => {
     b.release()
   })
 
+  it('opens a new connection instead of handing out one the server dropped while idle', async () => {
+    const server = fakeRemote(tree)
+    const pool = createPool({ open: server.open, maxConnections: 1, perConnection: 4, idleMs: 60_000 })
+    ;(await pool.acquire('browse')).release()
+    server.dropConnections()
+    const lease = await pool.acquire('browse')
+    const listed = await Promise.race([lease.fs.list('/'), flush().then(() => 'no answer')])
+    expect(listed).not.toBe('no answer')
+    expect(server.opened).toBe(2)
+    lease.release()
+  })
+
   it('gives a waiting browse request the next free slot before transfers', async () => {
     const pool = createPool({ open: fakeRemote(tree).open, maxConnections: 1, perConnection: 1, idleMs: 60_000 })
     const held = await pool.acquire('transfer')

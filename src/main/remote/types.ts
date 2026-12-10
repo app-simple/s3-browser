@@ -7,6 +7,8 @@ export interface RemoteFs {
   /** follows links; throws when the path does not exist */
   stat(path: string): Promise<{ type: 'file' | 'folder'; size: number }>
   read(path: string, signal: AbortSignal): Promise<Readable>
+  /** false once the server or the network ended the connection; it is then of no further use */
+  alive(): boolean
   close(): Promise<void>
 }
 

@@ -73,6 +73,8 @@ async function connect(cfg: FtpConfig): Promise<Client> {
 export async function openFtp(cfg: FtpConfig): Promise<RemoteFs> {
   const client = await connect(cfg)
   return {
+    alive: () => !client.closed,
+
     async list(path) {
       return entriesFromFtp(path, await client.list(path))
     },

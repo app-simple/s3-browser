@@ -107,6 +107,8 @@ export function createPool(opts: {
 
   function pump(): void {
     if (closed) return
+    // a connection the server ended is never handed out again; leases still out just run dry
+    for (const c of conns.filter((c) => !c.fs.alive())) drop(c)
     for (;;) {
       const waiter = next()
       if (!waiter) return

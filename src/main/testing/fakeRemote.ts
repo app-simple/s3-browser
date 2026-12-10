@@ -19,6 +19,8 @@ export interface FakeRemoteOptions {
  */
 export function fakeRemote(tree: FakeTree, opts: FakeRemoteOptions = {}) {
   const stats = { opened: 0, closed: 0, open: 0 }
+  /** connections the server has dropped: like ssh2, requests on them never get an answer */
+  const dropped = new Set<() => void>()
 
   const isFolder = (path: string): boolean => {
     const base = path === '/' ? '/' : `${path}/`
@@ -66,8 +68,12 @@ export function fakeRemote(tree: FakeTree, opts: FakeRemoteOptions = {}) {
     stats.opened++
     stats.open++
     let closed = false
+    let gone = false
+    dropped.add(() => (gone = true))
+    const hang = (): Promise<never> => new Promise(() => undefined)
     return {
-      list: async (path) => list(path),
+      alive: () => !closed && !gone,
+      list: async (path) => (gone ? hang() : list(path)),
       stat: async (path) => {
         const real = resolve(path)
         const value = tree[real]
@@ -93,6 +99,11 @@ export function fakeRemote(tree: FakeTree, opts: FakeRemoteOptions = {}) {
 
   return {
     open,
+    /** the server goes away: every open connection dies without the client noticing a request fail */
+    dropConnections() {
+      for (const drop of dropped) drop()
+      dropped.clear()
+    },
     get opened() {
       return stats.opened
     },

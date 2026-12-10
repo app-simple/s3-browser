@@ -92,9 +92,27 @@ const typeOf = (attrs: Stats): RemoteEntry['type'] =>
 /** One SSH connection; SFTP runs several requests over it at once. */
 export async function openSftp(cfg: SftpConfig): Promise<RemoteFs> {
   const { conn, sftp } = await connect(cfg)
+  // requests on an ended ssh2 connection never get an answer, so they are refused up front
+  let open = true
+  const pending = new Set<(err: Error) => void>()
+  conn.on('close', () => {
+    open = false
+    // and those still waiting when it ended are failed rather than left hanging
+    for (const fail of pending) fail(new Error('The connection to the server was closed'))
+    pending.clear()
+  })
+  const request = <T>(fn: (cb: (err: Error | null | undefined, value: T) => void) => void): Promise<T> => {
+    if (!open) return Promise.reject(new Error('The connection to the server was closed'))
+    return new Promise<T>((resolve, reject) => {
+      pending.add(reject)
+      call(fn).then(resolve, reject).finally(() => pending.delete(reject))
+    })
+  }
   return {
+    alive: () => open,
+
     async list(path) {
-      const list = await call<{ filename: string; attrs: Stats }[]>((cb) => sftp.readdir(path, cb))
+      const list = await request<{ filename: string; attrs: Stats }[]>((cb) => sftp.readdir(path, cb))
       return list
         .filter((f) => f.filename !== '.' && f.filename !== '..')
         .map((f) => {
@@ -111,11 +129,12 @@ export async function openSftp(cfg: SftpConfig): Promise<RemoteFs> {
 
     async stat(path) {
       // stat follows links, unlike the attributes readdir reports
-      const attrs = await call<Stats>((cb) => sftp.stat(path, cb))
+      const attrs = await request<Stats>((cb) => sftp.stat(path, cb))
       return attrs.isDirectory() ? { type: 'folder', size: 0 } : { type: 'file', size: attrs.size }
     },
 
     async read(path, signal): Promise<Readable> {
+      if (!open) throw new Error('The connection to the server was closed')
       const source = sftp.createReadStream(path)
       const guard = idleGuard(() => guard.destroy(new Error('Server stopped sending data')))
       const stop = (): void => {
