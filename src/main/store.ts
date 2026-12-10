@@ -7,7 +7,8 @@ import {
   mkdirSync,
   readFileSync,
   writeFileSync,
-  renameSync
+  renameSync,
+  rmSync
 } from 'node:fs'
 import { join } from 'node:path'
 import { randomUUID } from 'node:crypto'
@@ -71,15 +72,26 @@ const cipher: SecretCipher = {
 let secrets = new Map<string, string>()
 let secureStorage = false
 
-/** Kept once before the first rewrite of accounts.json, in case a re-sealed secret will not open. */
+/**
+ * A copy of accounts.json from before secrets were re-sealed, in case one will not open again.
+ * It holds secrets too, so it lives only until the next start opens every secret, or until a
+ * connection is changed or deleted, which would leave an old secret behind in it.
+ */
+function backupPath(): string {
+  return join(configDir(), 'accounts.before-reseal.json')
+}
+
 function backupBeforeRewrite(): void {
-  const backup = join(configDir(), 'accounts.before-reseal.json')
   try {
-    copyFileSync(configPath(), backup, constants.COPYFILE_EXCL)
-    chmodSync(backup, 0o600)
+    copyFileSync(configPath(), backupPath(), constants.COPYFILE_EXCL)
+    chmodSync(backupPath(), 0o600)
   } catch {
     /* already there from an earlier run */
   }
+}
+
+function dropBackup(): void {
+  rmSync(backupPath(), { force: true })
 }
 
 /**
@@ -100,7 +112,11 @@ export async function unlockAccountSecrets(): Promise<void> {
   if (out.unreadable.length > 0) {
     console.warn(`Could not decrypt the secret key of ${out.unreadable.length} connection(s)`)
   }
-  if (out.rewritten.size === 0) return
+  if (out.rewritten.size === 0) {
+    // every secret opened as stored, re-sealed ones included: the copy is no longer needed
+    if (out.unreadable.length === 0) dropBackup()
+    return
+  }
 
   backupBeforeRewrite()
   const data = read()
@@ -166,6 +182,7 @@ export async function saveAccount(input: AccountInput): Promise<Account> {
     : [...data.accounts, account]
 
   write(data)
+  dropBackup()
   if (newSecret !== undefined) secrets.set(id, newSecret)
   else if (!existing) secrets.set(id, '')
   return strip(account)
@@ -175,6 +192,7 @@ export function deleteAccount(id: string): void {
   const data = read()
   data.accounts = data.accounts.filter((a) => a.id !== id)
   write(data)
+  dropBackup()
   secrets.delete(id)
 }
 
