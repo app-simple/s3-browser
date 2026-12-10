@@ -44,6 +44,51 @@ export interface AccountInput extends Omit<Account, 'id' | 'createdAt'> {
   secretAccessKey?: string
 }
 
+export type ServerProtocol = 'ftp' | 'ftps' | 'ftps-implicit' | 'sftp'
+
+/** A saved FTP, FTPS or SFTP server as the renderer sees it: never with its secrets. */
+export interface ServerConnection {
+  id: string
+  name: string
+  protocol: ServerProtocol
+  host: string
+  port: number
+  username: string
+  /** key: SFTP with a private key file; FTP always uses a password */
+  auth: 'password' | 'key'
+  keyFile?: string
+  startPath?: string
+  /** FTPS only: accept self-signed certificates */
+  allowInsecureTls?: boolean
+  /** FTP and FTPS only: how file names are encoded on the server */
+  encoding?: 'utf8' | 'latin1'
+  /** SFTP: the trusted host key, "SHA256:<base64>" */
+  hostKey?: string
+  hasPassword: boolean
+  hasPassphrase: boolean
+  createdAt: number
+}
+
+export interface ServerInput {
+  id?: string
+  name: string
+  protocol: ServerProtocol
+  host: string
+  /** 0: the protocol's default port */
+  port: number
+  username: string
+  auth: 'password' | 'key'
+  keyFile?: string
+  startPath?: string
+  allowInsecureTls?: boolean
+  encoding?: 'utf8' | 'latin1'
+  /** empty or missing: keep the stored one */
+  password?: string
+  keyPassphrase?: string
+  /** a fingerprint the user confirmed during a test; null clears it ("Reset host key") */
+  hostKey?: string | null
+}
+
 export interface BucketInfo {
   name: string
   creationDate?: string

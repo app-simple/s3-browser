@@ -13,7 +13,8 @@ import {
 import { join } from 'node:path'
 import { randomUUID } from 'node:crypto'
 import type { Account, AccountInput } from '@shared/types'
-import { sealSecret, unlockSecrets, type SealedSecret, type SecretCipher } from './secretVault'
+import { sealSecret, unlockSecrets, type SealedSecret } from './secretVault'
+import { cipher } from './electronCipher'
 
 interface StoredAccount extends Account {
   /** base64 of safeStorage-encrypted secret, or plain text when encryption is unavailable */
@@ -55,17 +56,6 @@ function write(data: StoreShape): void {
   const tmp = `${file}.tmp`
   writeFileSync(tmp, JSON.stringify(data, null, 2), { encoding: 'utf8', mode: 0o600 })
   renameSync(tmp, file)
-}
-
-const cipher: SecretCipher = {
-  available: () => safeStorage.isAsyncEncryptionAvailable(),
-  encrypt: (plain) => safeStorage.encryptStringAsync(plain),
-  decrypt: (data) => safeStorage.decryptStringAsync(data),
-  // gone in Electron 46; until then it reads anything the async API cannot
-  legacyDecrypt:
-    typeof safeStorage.decryptString === 'function'
-      ? (data) => safeStorage.decryptString(data)
-      : undefined
 }
 
 /** Plain secrets by account id, filled once by unlockAccountSecrets after the app is ready. */
