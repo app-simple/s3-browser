@@ -346,3 +346,36 @@ describe('queue service across restarts', () => {
     ])
   })
 })
+
+describe('job groups', () => {
+  /** like manualFactory, but every runtime belongs to group "g" with a limit of 1 */
+  function groupedFactory() {
+    const made = manualFactory()
+    const runtime = made.factory.runtime
+    made.factory.runtime = (job, wake) => ({
+      ...runtime(job, wake),
+      group: { key: 'g', limit: () => 1 }
+    })
+    return made
+  }
+
+  it("passes the runtime's group to the queue", async () => {
+    const f = groupedFactory()
+    const { svc } = service(f.factory)
+    svc.enqueue((await svc.plan(request)).planId, 'overwrite')
+    expect(f.started).toEqual([0])
+    expect(svc.snapshot().jobs[0].items.running).toBe(1)
+  })
+
+  it('keeps the group after a restart', async () => {
+    const dir = queueDir()
+    const first = groupedFactory()
+    const one = service(first.factory, 0, dir)
+    one.svc.enqueue((await one.svc.plan(request)).planId, 'overwrite')
+
+    const second = groupedFactory()
+    const two = service(second.factory, 0, dir)
+    await two.svc.restore('resume')
+    expect(second.started).toEqual([0])
+  })
+})

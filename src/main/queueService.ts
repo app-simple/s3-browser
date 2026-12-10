@@ -12,6 +12,7 @@ import {
   arraySource,
   createTransferQueue,
   type ItemSource,
+  type JobGroup,
   type QueueItem,
   type RunContext,
   type Settled
@@ -37,6 +38,8 @@ export interface JobRuntime {
   source?: ItemSource
   /** told about every settled item (ok: not failed); returns a new resume mark when it moved */
   onSettled?(index: number, ok: boolean): string | undefined
+  /** jobs that share a limited resource, e.g. the connections of one server */
+  group?: JobGroup
 }
 
 export interface RuntimeRequest {
@@ -206,7 +209,8 @@ export function createQueueService(deps: {
       paused: r.paused,
       source,
       run: runtime.run,
-      settled
+      settled,
+      group: runtime.group
     })
   }
 
@@ -298,7 +302,8 @@ export function createQueueService(deps: {
             { items: skipped.length, bytes: skippedBytes }
           ),
         run: runtime.run,
-        settled: { done: 0, skipped: skipped.length, cancelled: 0, bytes: skippedBytes, failed: [] }
+        settled: { done: 0, skipped: skipped.length, cancelled: 0, bytes: skippedBytes, failed: [] },
+        group: runtime.group
       })
       return id
     },
