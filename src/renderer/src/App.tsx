@@ -10,6 +10,7 @@ import type {
   S3Entry
 } from '@shared/types'
 import { formatBytes } from '@shared/format'
+import { filterEntries, keepVisibleSelection, shouldLoadNextPage } from '@shared/listing'
 import Sidebar from './components/Sidebar'
 import AccountDialog from './components/AccountDialog'
 import ObjectTable from './components/ObjectTable'
@@ -70,6 +71,8 @@ export default function App() {
   // totals for everything under the open folder, counted in the background
   const [folderStats, setFolderStats] = useState<PrefixStats | null>(null)
   const scanId = useRef<string | null>(null)
+  // bumped whenever the listing starts over, so a page that arrives late is not mixed in
+  const listGen = useRef(0)
 
   // ---------- bootstrap ----------
   useEffect(() => {
@@ -120,19 +123,25 @@ export default function App() {
 
   const loadObjects = useCallback(
     async (id: string, b: string, p: string, token?: string) => {
+      // a first page means a new folder or a refresh: start over and recount it
+      const gen = token ? listGen.current : ++listGen.current
       setLoading(true)
       setError(null)
-      // a first page means a new folder or a refresh: recount it
       if (!token) startFolderScan(id, b, p)
       try {
         const res = await window.api.s3.listObjects(id, b, p, token)
+        if (gen !== listGen.current) return
         setEntries((prev) => (token ? [...prev, ...res.entries] : res.entries))
         setNextToken(res.truncated ? res.nextToken : undefined)
       } catch (e) {
+        if (gen !== listGen.current) return
         setError(e instanceof Error ? e.message : String(e))
-        if (!token) setEntries([])
+        if (!token) {
+          setEntries([])
+          setNextToken(undefined)
+        }
       } finally {
-        setLoading(false)
+        if (gen === listGen.current) setLoading(false)
       }
     },
     [startFolderScan]
@@ -140,10 +149,13 @@ export default function App() {
 
   function selectAccount(id: string): void {
     stopFolderScan()
+    listGen.current++
     setAccountId(id)
     setBucket(null)
     setPrefix('')
     setEntries([])
+    setNextToken(undefined)
+    setLoading(false)
     setSelected(new Set())
     if (!buckets[id]) void loadBuckets(id)
   }
@@ -186,10 +198,25 @@ export default function App() {
     []
   )
 
+  // a filter only sees listed pages, so list the rest of the folder while one is set
+  useEffect(() => {
+    if (accountId && bucket && shouldLoadNextPage({ filter, nextToken, loading, error })) {
+      void loadObjects(accountId, bucket, prefix, nextToken)
+    }
+  }, [accountId, bucket, prefix, filter, nextToken, loading, error, loadObjects])
+
   // ---------- selection ----------
+  const filtering = filter.trim() !== ''
+  const visibleEntries = useMemo(() => filterEntries(entries, filter), [entries, filter])
+
+  // only what is on screen can be selected: a filter or a reload drops the rest
+  useEffect(() => {
+    setSelected((s) => keepVisibleSelection(s, visibleEntries))
+  }, [visibleEntries])
+
   const selectedEntries = useMemo(
-    () => entries.filter((e) => selected.has(e.key)),
-    [entries, selected]
+    () => visibleEntries.filter((e) => selected.has(e.key)),
+    [visibleEntries, selected]
   )
 
   function toggle(key: string): void {
@@ -462,6 +489,7 @@ export default function App() {
   )
   const folderCount = entries.filter((e) => e.type === 'folder').length
   const fileCount = entries.length - folderCount
+  const searchingMore = filtering && !!nextToken && !error
 
   return (
     <div className="app">
@@ -612,15 +640,24 @@ export default function App() {
           ) : (
             <>
               <ObjectTable
-                entries={entries}
+                entries={visibleEntries}
                 selected={selected}
-                filter={filter}
                 onToggle={toggle}
                 onToggleAll={toggleAll}
                 onOpenFolder={navigate}
                 onOpenDetails={setDetailsEntry}
               />
-              {nextToken && (
+              {filtering && visibleEntries.length === 0 && !searchingMore && !loading && (
+                <div className="list-note">
+                  Nothing in this folder has “{filter.trim()}” in its name.
+                </div>
+              )}
+              {searchingMore ? (
+                <div className="list-note">
+                  <span className="spinner" /> Searching the rest of this folder…{' '}
+                  {entries.length.toLocaleString()} items listed
+                </div>
+              ) : nextToken && (
                 <div style={{ padding: 12, textAlign: 'center' }}>
                   <button
                     disabled={loading}
@@ -661,7 +698,13 @@ export default function App() {
                 {fileCount === 1 ? '' : 's'}
               </span>
               <span>{formatBytes(totalSize)} on this page</span>
-              {selected.size > 0 && <span>{selected.size} selected</span>}
+              {filtering && (
+                <span>
+                  {visibleEntries.length.toLocaleString()} match
+                  {visibleEntries.length === 1 ? '' : 'es'}
+                </span>
+              )}
+              {selectedEntries.length > 0 && <span>{selectedEntries.length} selected</span>}
               {nextToken && <span>more available</span>}
               {folderStats && (
                 <span

@@ -6,9 +6,9 @@ import { FileIcon, FolderIcon } from './Icons'
 type SortKey = 'name' | 'size' | 'lastModified'
 
 interface Props {
+  /** the entries to show, already filtered */
   entries: S3Entry[]
   selected: Set<string>
-  filter: string
   onToggle: (key: string, shiftKey: boolean) => void
   onToggleAll: (keys: string[]) => void
   onOpenFolder: (prefix: string) => void
@@ -18,7 +18,6 @@ interface Props {
 export default function ObjectTable({
   entries,
   selected,
-  filter,
   onToggle,
   onToggleAll,
   onOpenFolder,
@@ -28,13 +27,8 @@ export default function ObjectTable({
   const [asc, setAsc] = useState(true)
 
   const visible = useMemo(() => {
-    const needle = filter.trim().toLowerCase()
-    const filtered = needle
-      ? entries.filter((e) => e.name.toLowerCase().includes(needle))
-      : entries
-
     const dir = asc ? 1 : -1
-    return [...filtered].sort((a, b) => {
+    return [...entries].sort((a, b) => {
       if (a.type !== b.type) return a.type === 'folder' ? -1 : 1
       switch (sortKey) {
         case 'size':
@@ -45,7 +39,7 @@ export default function ObjectTable({
           return a.name.localeCompare(b.name, undefined, { numeric: true }) * dir
       }
     })
-  }, [entries, filter, sortKey, asc])
+  }, [entries, sortKey, asc])
 
   function sortBy(key: SortKey): void {
     if (key === sortKey) setAsc((v) => !v)

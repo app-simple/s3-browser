@@ -221,6 +221,17 @@ td.col-size, td.col-date, td.col-class { color: var(--text-dim); font-variant-nu
 .empty-state h3 { color: var(--text-dim); margin: 0; font-size: 15px; font-weight: 600; }
 .empty-state p { margin: 0; max-width: 420px; font-size: 13px; line-height: 1.6; }
 
+/* under the object table: no filter matches, or the rest of the folder still being listed */
+.list-note {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  padding: 16px 12px;
+  color: var(--text-faint);
+  font-size: 13px;
+}
+
 .banner {
   margin: 10px 12px;
   padding: 9px 12px;
