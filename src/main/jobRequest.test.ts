@@ -43,4 +43,36 @@ describe('parseJobRequest', () => {
       target: { accountId: 'a', bucket: 'c', prefix: '' }
     })
   })
+
+  describe('import', () => {
+    const valid = {
+      kind: 'import',
+      serverId: 'a1b2-c3',
+      entries: [
+        { path: '/www/img', type: 'folder' },
+        { path: '/www/index.html', type: 'file' },
+        { path: '/current', type: 'link' }
+      ],
+      accountId: 'acc',
+      bucket: 'b',
+      prefix: 'site/'
+    }
+
+    it('accepts a well-formed import', () => {
+      expect(parseJobRequest(valid)).toEqual(valid)
+    })
+
+    it.each([
+      ['a relative path', [{ path: 'www', type: 'file' }]],
+      ['a path with a NUL byte', [{ path: '/a\0b', type: 'file' }]],
+      ['a path over 4096 characters', [{ path: '/' + 'a'.repeat(4096), type: 'file' }]],
+      ['an unknown entry type', [{ path: '/a', type: 'device' }]]
+    ])('rejects %s', (_label, entries) => {
+      expect(() => parseJobRequest({ ...valid, entries })).toThrow('Invalid transfer request')
+    })
+
+    it('rejects a malformed server id', () => {
+      expect(() => parseJobRequest({ ...valid, serverId: '../servers' })).toThrow('Invalid transfer request')
+    })
+  })
 })

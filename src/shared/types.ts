@@ -98,6 +98,17 @@ export interface RemoteEntry {
   modified?: string
 }
 
+/** A folder listing, or the host key question an SFTP server raised instead. */
+export type RemoteListResult =
+  | { status: 'ok'; path: string; entries: RemoteEntry[] }
+  | { status: 'unknownHostKey'; fingerprint: string }
+  | { status: 'changedHostKey'; fingerprint: string; expected: string }
+
+export type ServerTestResult =
+  | { status: 'ok'; message: string }
+  | { status: 'unknownHostKey'; fingerprint: string }
+  | { status: 'changedHostKey'; fingerprint: string; expected: string }
+
 /** What the renderer selects on a server to import. */
 export interface RemoteRef {
   path: string
@@ -156,7 +167,7 @@ export interface PrefixStats {
   error?: string
 }
 
-export type JobKind = 'upload' | 'download' | 'copy' | 'sync'
+export type JobKind = 'upload' | 'download' | 'copy' | 'sync' | 'import'
 export type ItemStatus = 'queued' | 'running' | 'done' | 'skipped' | 'error' | 'cancelled'
 export type ConflictMode = 'skip' | 'overwrite'
 
@@ -227,6 +238,7 @@ export type JobRequest =
   | { kind: 'download'; accountId: string; bucket: string; entries: EntryRef[]; destDir: string }
   | { kind: 'copy'; accountId: string; bucket: string; entries: EntryRef[]; target: S3Location }
   | { kind: 'sync'; accountId: string; bucket: string; prefix: string; target: S3Location }
+  | { kind: 'import'; serverId: string; entries: RemoteRef[]; accountId: string; bucket: string; prefix: string }
 
 export interface PlanSummary {
   planId: string

@@ -379,3 +379,20 @@ describe('job groups', () => {
     expect(second.started).toEqual([0])
   })
 })
+
+describe('cancelling a plan', () => {
+  it('stops a plan that is still counting', async () => {
+    const factory: JobFactory = {
+      plan: (_req, signal) =>
+        new Promise((_, reject) =>
+          signal?.addEventListener('abort', () => reject(new Error('Counting was cancelled')))
+        ),
+      runtime: () => ({ run: async () => 'done' })
+    }
+    const { svc } = service(factory)
+    const planning = svc.plan(request)
+    svc.cancelPlan()
+    await expect(planning).rejects.toThrow('Counting was cancelled')
+    expect(() => svc.enqueue('anything', 'overwrite')).toThrow('already started or has expired')
+  })
+})

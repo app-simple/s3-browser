@@ -7,13 +7,29 @@ import { createJobFactory } from './jobFactory'
 import { JobFailure } from './transferQueue'
 import { mkdirSync } from 'node:fs'
 import { fakeS3 } from './testing/fakeS3'
+import { fakeRemote } from './testing/fakeRemote'
+import { createRemoteRegistry } from './remote/registry'
+import { HostKeyMismatchError } from './remote/types'
+
+/** for factories that never import from a server */
+const noRemote = {
+  remote: createRemoteRegistry({
+    getServer: () => undefined,
+    secrets: () => ({}),
+    readKeyFile: () => Buffer.alloc(0),
+    openFtp: () => Promise.reject(new Error('unused')),
+    openSftp: () => Promise.reject(new Error('unused'))
+  }),
+  serverName: () => undefined
+}
 
 const factory = (accountExists = true) =>
   createJobFactory({
     // an empty bucket: planning an upload now asks S3 whether its targets exist
     getClient: () => fakeS3([]) as unknown as S3Client,
     accountExists: () => accountExists,
-    listKeys: async () => []
+    listKeys: async () => [],
+    ...noRemote
   })
 
 describe('job factory', () => {
@@ -72,7 +88,8 @@ describe('job factory', () => {
     const withS3 = createJobFactory({
       getClient: () => s3 as unknown as S3Client,
       accountExists: () => true,
-      listKeys: async () => []
+      listKeys: async () => [],
+      ...noRemote
     })
 
     const planned = await withS3.plan({
@@ -114,7 +131,8 @@ describe('job factory', () => {
     const withS3 = createJobFactory({
       getClient: () => s3 as unknown as S3Client,
       accountExists: () => true,
-      listKeys: async () => []
+      listKeys: async () => [],
+      ...noRemote
     })
 
     await withS3.plan({
@@ -133,7 +151,8 @@ describe('job factory', () => {
     const withS3 = createJobFactory({
       getClient: () => s3 as unknown as S3Client,
       accountExists: () => true,
-      listKeys: async () => []
+      listKeys: async () => [],
+      ...noRemote
     })
 
     const exists = await withS3.recheck!('upload', { accountId: 'acc', bucket: 'b', prefix: 'p/' }, [
@@ -152,7 +171,8 @@ describe('job factory', () => {
     const withS3 = createJobFactory({
       getClient: () => s3 as unknown as S3Client,
       accountExists: () => true,
-      listKeys: async () => []
+      listKeys: async () => [],
+      ...noRemote
     })
     const runtime = withS3.runtime(
       {
@@ -173,5 +193,99 @@ describe('job factory', () => {
     }
 
     expect(keys).toEqual(['a/x'])
+  })
+})
+
+describe('import jobs', () => {
+  const servers = [{ id: 's1', name: 'Web', protocol: 'ftp' as const }]
+
+  function importFactory(opts: { existing?: string[]; serverGone?: boolean; openError?: Error } = {}) {
+    const remote = fakeRemote({ '/www/a.txt': 'aa', '/www/b.txt': 'bbb' })
+    const registry = createRemoteRegistry({
+      getServer: (id) =>
+        opts.serverGone
+          ? undefined
+          : servers
+              .filter((s) => s.id === id)
+              .map((s) => ({ ...s, host: 'h', port: 21, username: 'u', auth: 'password' as const, hasPassword: true, hasPassphrase: false, createdAt: 0 }))[0],
+      secrets: () => ({ password: 'pw' }),
+      readKeyFile: () => Buffer.alloc(0),
+      openFtp: async () => {
+        if (opts.openError) throw opts.openError
+        return remote.open()
+      },
+      openSftp: async () => remote.open()
+    })
+    return createJobFactory({
+      getClient: () => fakeS3((opts.existing ?? []).map((key) => ({ key, size: 1 }))) as unknown as S3Client,
+      accountExists: () => true,
+      listKeys: async () => [],
+      remote: registry,
+      serverName: (id) => servers.find((s) => s.id === id)?.name
+    })
+  }
+
+  const request = {
+    kind: 'import' as const,
+    serverId: 's1',
+    entries: [{ path: '/www', type: 'folder' as const }],
+    accountId: 'acc',
+    bucket: 'b',
+    prefix: 'site/'
+  }
+
+  it('plans the files on the server with their bucket keys', async () => {
+    const planned = await importFactory().plan(request)
+    expect(planned.kind).toBe('import')
+    expect(planned.title).toBe('Import 2 files from Web → b/site/')
+    expect(planned.target).toEqual({ type: 's3', accountId: 'acc', bucket: 'b', prefix: 'site/' })
+    expect(planned.items?.map((i) => (i.data as { key: string }).key)).toEqual(['site/www/a.txt', 'site/www/b.txt'])
+    expect(planned.spec).toEqual({ serverId: 's1', accountId: 'acc', bucket: 'b', prefix: 'site/' })
+  })
+
+  it('finds targets that already exist', async () => {
+    const planned = await importFactory({ existing: ['site/www/b.txt'] }).plan(request)
+    expect(planned.conflicts).toEqual([1])
+    expect(planned.sample).toEqual(['site/www/b.txt'])
+  })
+
+  it('checks the targets again before resuming', async () => {
+    const f = importFactory({ existing: ['site/www/a.txt'] })
+    const planned = await f.plan(request)
+    expect(await f.recheck?.('import', planned.spec, planned.items ?? [])).toEqual([0])
+  })
+
+  it('belongs to a group per server', () => {
+    const runtime = importFactory().runtime(
+      { id: 'j', kind: 'import', spec: { serverId: 's1', accountId: 'acc', bucket: 'b', prefix: '' }, conflict: 'overwrite' },
+      () => {}
+    )
+    expect(runtime.group?.key).toBe('server:s1')
+    expect(runtime.group?.limit()).toBe(4)
+  })
+
+  it('fails the whole job when its server connection was deleted', async () => {
+    const runtime = importFactory({ serverGone: true }).runtime(
+      { id: 'j', kind: 'import', spec: { serverId: 's1', accountId: 'acc', bucket: 'b', prefix: '' }, conflict: 'overwrite' },
+      () => {}
+    )
+    const run = runtime.run(
+      { index: 0, name: 'a.txt', size: 2, data: { path: '/www/a.txt', key: 'a.txt' } },
+      { signal: new AbortController().signal, onProgress: () => {} }
+    )
+    await expect(run).rejects.toBeInstanceOf(JobFailure)
+    await expect(run).rejects.toThrow('The server connection used by this job no longer exists')
+  })
+
+  it('fails the whole job when the host key changed', async () => {
+    const runtime = importFactory({ openError: new HostKeyMismatchError('SHA256:new', 'SHA256:old') }).runtime(
+      { id: 'j', kind: 'import', spec: { serverId: 's1', accountId: 'acc', bucket: 'b', prefix: '' }, conflict: 'overwrite' },
+      () => {}
+    )
+    const run = runtime.run(
+      { index: 0, name: 'a.txt', size: 2, data: { path: '/www/a.txt', key: 'a.txt' } },
+      { signal: new AbortController().signal, onProgress: () => {} }
+    )
+    await expect(run).rejects.toBeInstanceOf(JobFailure)
   })
 })

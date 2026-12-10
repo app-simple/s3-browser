@@ -12,6 +12,8 @@ export interface Pool {
   transferLimit(): number
   setBrowsing(active: boolean): void
   onChange(listener: () => void): () => void
+  /** refuse new requests; idle connections close now, busy ones once released */
+  retire(): void
   close(): Promise<void>
 }
 
@@ -74,7 +76,7 @@ export function createPool(opts: {
         released = true
         conn.busy--
         if (purpose === 'transfer') transfers--
-        if (broken) drop(conn)
+        if (broken || (closed && conn.busy === 0)) drop(conn)
         else if (conn.busy === 0) {
           conn.idle = setTimeout(() => {
             if (conn.busy === 0) drop(conn)
@@ -151,6 +153,13 @@ export function createPool(opts: {
     )
   }
 
+  function rejectWaiters(): void {
+    for (const w of [...waiters]) {
+      remove(w)
+      w.reject(new Error('The connection pool is closed'))
+    }
+  }
+
   return {
     acquire(purpose, signal) {
       if (closed) return Promise.reject(new Error('The connection pool is closed'))
@@ -179,12 +188,14 @@ export function createPool(opts: {
       listeners.add(listener)
       return () => listeners.delete(listener)
     },
+    retire() {
+      closed = true
+      rejectWaiters()
+      for (const c of conns.filter((c) => c.busy === 0)) drop(c)
+    },
     async close() {
       closed = true
-      for (const w of [...waiters]) {
-        remove(w)
-        w.reject(new Error('The connection pool is closed'))
-      }
+      rejectWaiters()
       await Promise.all(
         conns.splice(0).map((c) => {
           if (c.idle) clearTimeout(c.idle)

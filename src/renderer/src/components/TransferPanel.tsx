@@ -1,5 +1,5 @@
 import { useRef, useState } from 'react'
-import type { QueueSnapshot, TransferItemView, TransferJobView } from '@shared/types'
+import type { JobKind, QueueSnapshot, TransferItemView, TransferJobView } from '@shared/types'
 import { formatBytes } from '@shared/format'
 import {
   ChevronIcon,
@@ -8,6 +8,7 @@ import {
   FolderIcon,
   PauseIcon,
   PlayIcon,
+  ServerIcon,
   UploadIcon,
   XIcon
 } from './Icons'
@@ -31,7 +32,13 @@ interface SpeedSample {
   speed: number
 }
 
-const KIND_ICON = { upload: UploadIcon, download: DownloadIcon, copy: CopyIcon, sync: CopyIcon }
+const KIND_ICON: Record<JobKind, typeof UploadIcon> = {
+  upload: UploadIcon,
+  download: DownloadIcon,
+  copy: CopyIcon,
+  sync: CopyIcon,
+  import: ServerIcon
+}
 
 function percent(job: TransferJobView): number {
   if (job.bytes.total) return Math.min(100, (job.bytes.done / job.bytes.total) * 100)

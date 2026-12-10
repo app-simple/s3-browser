@@ -52,7 +52,8 @@ export interface RuntimeRequest {
 }
 
 export interface JobFactory {
-  plan(req: JobRequest): Promise<PlannedJob>
+  /** signal: the user cancelled while the job was still being counted */
+  plan(req: JobRequest, signal?: AbortSignal): Promise<PlannedJob>
   runtime(job: RuntimeRequest, wake: () => void): JobRuntime
   /** which of these items' targets exist now; asked before resuming a "skip existing" job */
   recheck?(kind: JobKind, spec: unknown, items: QueueItem[]): Promise<number[]>
@@ -76,6 +77,8 @@ export function createQueueService(deps: {
   const listed = new Map<string, { items: number; bytes: number }>()
   // only the newest plan can be started; an older one has lost its dialog
   let pending: { id: string; planned: PlannedJob } | undefined
+  /** the plan being counted right now, if any */
+  let planning: AbortController | undefined
   let restorable: RestoredJob[] = []
   let timer: ReturnType<typeof setTimeout> | undefined
 
@@ -246,7 +249,16 @@ export function createQueueService(deps: {
     },
 
     async plan(req: JobRequest): Promise<PlanSummary> {
-      const planned = await deps.factory.plan(req)
+      planning?.abort()
+      const controller = new AbortController()
+      planning = controller
+      let planned: PlannedJob
+      try {
+        planned = await deps.factory.plan(req, controller.signal)
+      } finally {
+        if (planning === controller) planning = undefined
+      }
+      if (controller.signal.aborted) throw new Error('Counting was cancelled')
       pending = { id: deps.newId(), planned }
       return {
         planId: pending.id,
@@ -306,6 +318,11 @@ export function createQueueService(deps: {
         group: runtime.group
       })
       return id
+    },
+
+    cancelPlan(): void {
+      planning?.abort()
+      planning = undefined
     },
 
     pauseAll: (): void => queue.pauseAll(),

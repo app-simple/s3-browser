@@ -11,6 +11,7 @@ import {
 } from 'electron'
 import * as store from './store'
 import * as s3 from './s3'
+import { servers } from './servers'
 import { createPrefixScanner } from './prefixScan'
 import { createJobFactory } from './jobFactory'
 import { parseJobRequest } from './jobRequest'
@@ -76,7 +77,9 @@ export function registerIpc(): void {
     factory: createJobFactory({
       getClient: (accountId) => s3.getClient(accountId),
       accountExists: (accountId) => store.getAccount(accountId) !== undefined,
-      listKeys: (accountId, bucket, prefix) => s3.listAllKeys(accountId, bucket, prefix)
+      listKeys: (accountId, bucket, prefix) => s3.listAllKeys(accountId, bucket, prefix),
+      remote: servers().remote,
+      serverName: (id) => servers().store.get(id)?.name
     }),
     store: createQueueStore(join(app.getPath('userData'), 'queue')),
     emit: (snapshot) => broadcast('queue:update', snapshot),

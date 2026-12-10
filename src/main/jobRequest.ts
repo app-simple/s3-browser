@@ -1,5 +1,5 @@
 import { isAbsolute } from 'node:path'
-import type { EntryRef, JobRequest, S3Location } from '@shared/types'
+import type { EntryRef, JobRequest, RemoteRef, S3Location } from '@shared/types'
 
 function fail(what: string): never {
   throw new Error(`Invalid transfer request: ${what}`)
@@ -42,6 +42,29 @@ function entries(value: unknown): EntryRef[] {
   })
 }
 
+/** A path on an FTP or SFTP server: absolute, POSIX, no NUL, not absurdly long. */
+export function remotePath(value: unknown, what = 'server path'): string {
+  const path = text(value, what)
+  if (!path.startsWith('/') || path.includes('\0') || path.length > 4096) fail(what)
+  return path
+}
+
+/** Server ids are UUIDs, like job ids. */
+export function serverId(value: unknown): string {
+  const id = text(value, 'server')
+  if (!/^[A-Za-z0-9-]{1,64}$/.test(id)) fail('server')
+  return id
+}
+
+function remoteRefs(value: unknown): RemoteRef[] {
+  if (!Array.isArray(value)) fail('entries')
+  return value.map((raw) => {
+    const o = record(raw, 'entry')
+    if (o.type !== 'file' && o.type !== 'folder' && o.type !== 'link') fail('entry type')
+    return { path: remotePath(o.path), type: o.type }
+  })
+}
+
 /** Rebuild a renderer request field by field; nothing unexpected reaches the queue. */
 export function parseJobRequest(input: unknown): JobRequest {
   const o = record(input, 'request')
@@ -69,6 +92,15 @@ export function parseJobRequest(input: unknown): JobRequest {
       return { kind: 'copy', accountId, bucket, entries: entries(o.entries), target: location(o.target) }
     case 'sync':
       return { kind: 'sync', accountId, bucket, prefix: text(o.prefix, 'folder'), target: location(o.target) }
+    case 'import':
+      return {
+        kind: 'import',
+        serverId: serverId(o.serverId),
+        entries: remoteRefs(o.entries),
+        accountId,
+        bucket,
+        prefix: text(o.prefix, 'folder')
+      }
     default:
       return fail('kind')
   }

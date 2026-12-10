@@ -137,4 +137,18 @@ describe('pool', () => {
     await expect(waiting).rejects.toThrow('closed')
     expect(server.closed).toBe(1)
   })
+
+  it('lets running transfers finish when retired, then closes their connections', async () => {
+    const server = fakeRemote(tree)
+    const pool = createPool({ open: server.open, maxConnections: 2, perConnection: 1, idleMs: 60_000 })
+    const busy = await pool.acquire('transfer')
+    ;(await pool.acquire('transfer')).release()
+    pool.retire()
+    await flush()
+    expect(server.closed).toBe(1)
+    await expect(pool.acquire('transfer')).rejects.toThrow('closed')
+    busy.release()
+    await flush()
+    expect(server.closed).toBe(2)
+  })
 })

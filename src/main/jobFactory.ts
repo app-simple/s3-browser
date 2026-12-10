@@ -19,6 +19,10 @@ import {
   type UploadData
 } from './transferItems'
 import { JobFailure, type QueueItem } from './transferQueue'
+import { buildImportItems, runImport, s3PutStream, type ImportData } from './importJob'
+import { SERVER_GONE, type RemoteRegistry } from './remote/registry'
+import { HostKeyMismatchError, UnknownHostKeyError } from './remote/types'
+import type { Lease } from './remote/pool'
 
 interface UploadSpec {
   accountId: string
@@ -39,6 +43,13 @@ interface CopySpec {
   target: S3Location
 }
 
+interface ImportSpec {
+  serverId: string
+  accountId: string
+  bucket: string
+  prefix: string
+}
+
 interface SyncSpec {
   accountId: string
   bucket: string
@@ -53,6 +64,8 @@ export interface FactoryDeps {
   getClient(accountId: string): S3Client
   accountExists(accountId: string): boolean
   listKeys(accountId: string, bucket: string, prefix: string): Promise<{ key: string; size: number }[]>
+  remote: RemoteRegistry
+  serverName(serverId: string): string | undefined
 }
 
 export function createJobFactory(deps: FactoryDeps): JobFactory {
@@ -76,6 +89,45 @@ export function createJobFactory(deps: FactoryDeps): JobFactory {
       sameAccount: accountId === target.accountId,
       sourceBucket: bucket,
       targetBucket: target.bucket
+    }
+  }
+
+  /** A connection for one import item; problems that doom every item end the job once. */
+  async function serverLease(serverId: string, signal: AbortSignal): Promise<Lease> {
+    try {
+      return await deps.remote.pool(serverId).acquire('transfer', signal)
+    } catch (err) {
+      const message = err instanceof Error ? err.message : String(err)
+      if (message === SERVER_GONE || err instanceof HostKeyMismatchError || err instanceof UnknownHostKeyError) {
+        throw new JobFailure(message)
+      }
+      throw err
+    }
+  }
+
+  function importRuntime(spec: ImportSpec, wake: () => void): JobRuntime {
+    deps.remote.onChange((id) => {
+      if (id === spec.serverId) wake()
+    })
+    return {
+      group: {
+        key: `server:${spec.serverId}`,
+        limit: () => {
+          try {
+            return deps.remote.pool(spec.serverId).transferLimit()
+          } catch {
+            // the server is gone: one slot is enough to fail the job
+            return 1
+          }
+        }
+      },
+      run: async (item, ctx) =>
+        runImport(
+          () => serverLease(spec.serverId, ctx.signal),
+          s3PutStream(client(spec.accountId), spec.bucket),
+          item as QueueItem<ImportData>,
+          ctx
+        )
     }
   }
 
@@ -142,8 +194,37 @@ export function createJobFactory(deps: FactoryDeps): JobFactory {
   }
 
   return {
-    async plan(req): Promise<PlannedJob> {
+    async plan(req, signal): Promise<PlannedJob> {
       switch (req.kind) {
+        case 'import': {
+          const lease = await deps.remote.pool(req.serverId).acquire('transfer', signal)
+          let built: Awaited<ReturnType<typeof buildImportItems>>
+          try {
+            built = await buildImportItems(lease.fs, req.entries, req.prefix, signal)
+          } catch (err) {
+            lease.release(true)
+            throw err
+          }
+          lease.release()
+          const { items, skippedLinks } = built
+          const existing = await existingTargets(
+            targetChecks(req.prefix, items.map((i) => i.data.key)),
+            s3Probe(client(req.accountId), req.bucket)
+          )
+          const clashing = items.filter((i) => existing.has(i.data.key))
+          const spec: ImportSpec = { serverId: req.serverId, accountId: req.accountId, bucket: req.bucket, prefix: req.prefix }
+          const from = deps.serverName(req.serverId) ?? 'server'
+          const links = skippedLinks > 0 ? ` (${count(skippedLinks, 'link')} skipped)` : ''
+          return {
+            kind: 'import',
+            title: `Import ${count(items.length, 'file')} from ${from} → ${at(req.bucket, req.prefix)}${links}`,
+            target: { type: 's3', accountId: req.accountId, bucket: req.bucket, prefix: req.prefix },
+            items,
+            conflicts: clashing.map((i) => i.index),
+            sample: clashing.slice(0, 5).map((i) => i.data.key),
+            spec
+          }
+        }
         case 'upload': {
           const items = buildUploadItems(req.prefix, req.paths)
           const existing = await existingTargets(
@@ -239,6 +320,8 @@ export function createJobFactory(deps: FactoryDeps): JobFactory {
         }
         case 'sync':
           return syncRuntime(job.spec as SyncSpec, job.conflict, job.startAfter, wake)
+        case 'import':
+          return importRuntime(job.spec as ImportSpec, wake)
       }
     },
 
@@ -267,6 +350,15 @@ export function createJobFactory(deps: FactoryDeps): JobFactory {
             s3Probe(client(s.target.accountId), s.target.bucket)
           )
           return typed.filter((i) => existing.has(i.data.targetKey)).map((i) => i.index)
+        }
+        case 'import': {
+          const s = spec as ImportSpec
+          const typed = items as QueueItem<ImportData>[]
+          const existing = await existingTargets(
+            targetChecks(s.prefix, typed.map((i) => i.data.key)),
+            s3Probe(client(s.accountId), s.bucket)
+          )
+          return typed.filter((i) => existing.has(i.data.key)).map((i) => i.index)
         }
         case 'sync':
           // a sync decides per object while it runs
