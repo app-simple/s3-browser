@@ -89,8 +89,8 @@ export function registerIpc(): void {
 
   // ---- accounts -------------------------------------------------------
   wrap('accounts:list', () => store.listAccounts())
-  wrap('accounts:save', (input: AccountInput) => {
-    const account = store.saveAccount(input)
+  wrap('accounts:save', async (input: AccountInput) => {
+    const account = await store.saveAccount(input)
     s3.invalidateClient(account.id)
     return account
   })

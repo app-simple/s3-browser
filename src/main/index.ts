@@ -2,6 +2,7 @@ import { app, BrowserWindow, shell, nativeTheme, session } from 'electron'
 import { join } from 'node:path'
 import { registerIpc } from './ipc'
 import { invalidateClient } from './s3'
+import { unlockAccountSecrets } from './store'
 import { isAppUrl } from './origin'
 
 const isDev = !app.isPackaged
@@ -56,10 +57,17 @@ function createWindow(): void {
   }
 }
 
-app.whenReady().then(() => {
+app.whenReady().then(async () => {
   nativeTheme.themeSource = 'system'
   // the app never needs camera, geolocation, notifications, … — deny everything
   session.defaultSession.setPermissionRequestHandler((_wc, _permission, callback) => callback(false))
+  // before IPC: S3 clients read the secrets from memory, and a restored job may need one
+  try {
+    await unlockAccountSecrets()
+  } catch (e) {
+    // the app still opens; connections without a secret ask for it again
+    console.error('Could not unlock the stored secret keys', e)
+  }
   registerIpc()
   createWindow()
 

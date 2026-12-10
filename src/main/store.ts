@@ -1,8 +1,18 @@
 import { app, safeStorage } from 'electron'
-import { existsSync, mkdirSync, readFileSync, writeFileSync, renameSync } from 'node:fs'
+import {
+  chmodSync,
+  constants,
+  copyFileSync,
+  existsSync,
+  mkdirSync,
+  readFileSync,
+  writeFileSync,
+  renameSync
+} from 'node:fs'
 import { join } from 'node:path'
 import { randomUUID } from 'node:crypto'
 import type { Account, AccountInput } from '@shared/types'
+import { sealSecret, unlockSecrets, type SealedSecret, type SecretCipher } from './secretVault'
 
 interface StoredAccount extends Account {
   /** base64 of safeStorage-encrypted secret, or plain text when encryption is unavailable */
@@ -46,33 +56,59 @@ function write(data: StoreShape): void {
   renameSync(tmp, file)
 }
 
-/**
- * safeStorage counts as "available" on Linux even when it fell back to the
- * basic_text backend, which encrypts with a hard-coded key — treat that as
- * unprotected so the UI can warn instead of claiming keychain protection.
- */
-function secureStorageAvailable(): boolean {
-  if (!safeStorage.isEncryptionAvailable()) return false
-  if (process.platform === 'linux' && safeStorage.getSelectedStorageBackend() === 'basic_text') {
-    return false
-  }
-  return true
+const cipher: SecretCipher = {
+  available: () => safeStorage.isAsyncEncryptionAvailable(),
+  encrypt: (plain) => safeStorage.encryptStringAsync(plain),
+  decrypt: (data) => safeStorage.decryptStringAsync(data),
+  // gone in Electron 46; until then it reads anything the async API cannot
+  legacyDecrypt:
+    typeof safeStorage.decryptString === 'function'
+      ? (data) => safeStorage.decryptString(data)
+      : undefined
 }
 
-function encryptSecret(secret: string): { secret: string; encrypted: boolean } {
-  if (safeStorage.isEncryptionAvailable()) {
-    return { secret: safeStorage.encryptString(secret).toString('base64'), encrypted: true }
-  }
-  return { secret, encrypted: false }
-}
+/** Plain secrets by account id, filled once by unlockAccountSecrets after the app is ready. */
+let secrets = new Map<string, string>()
+let secureStorage = false
 
-function decryptSecret(stored: StoredAccount): string {
-  if (!stored.encrypted) return stored.secret
+/** Kept once before the first rewrite of accounts.json, in case a re-sealed secret will not open. */
+function backupBeforeRewrite(): void {
+  const backup = join(configDir(), 'accounts.before-reseal.json')
   try {
-    return safeStorage.decryptString(Buffer.from(stored.secret, 'base64'))
+    copyFileSync(configPath(), backup, constants.COPYFILE_EXCL)
+    chmodSync(backup, 0o600)
   } catch {
-    return ''
+    /* already there from an earlier run */
   }
+}
+
+/**
+ * Decrypt every stored secret into memory. Runs once at startup, before any IPC handler,
+ * because safeStorage's async API is only usable after the app is ready. Secrets only the
+ * legacy API could read are written back sealed with the async one.
+ */
+export async function unlockAccountSecrets(): Promise<void> {
+  // safeStorage counts as "available" on Linux even when it fell back to the basic_text
+  // backend, which encrypts with a hard-coded key: report that as unprotected so the UI warns
+  const available = await safeStorage.isAsyncEncryptionAvailable()
+  secureStorage =
+    available &&
+    !(process.platform === 'linux' && safeStorage.getSelectedStorageBackend() === 'basic_text')
+
+  const out = await unlockSecrets(read().accounts, cipher)
+  secrets = out.secrets
+  if (out.unreadable.length > 0) {
+    console.warn(`Could not decrypt the secret key of ${out.unreadable.length} connection(s)`)
+  }
+  if (out.rewritten.size === 0) return
+
+  backupBeforeRewrite()
+  const data = read()
+  data.accounts = data.accounts.map((a) => {
+    const sealed = out.rewritten.get(a.id)
+    return sealed ? { ...a, ...sealed } : a
+  })
+  write(data)
 }
 
 function strip(a: StoredAccount): Account {
@@ -92,25 +128,25 @@ export function getAccount(id: string): Account | undefined {
 export function getCredentials(id: string): { accessKeyId: string; secretAccessKey: string } | undefined {
   const found = read().accounts.find((a) => a.id === id)
   if (!found) return undefined
-  return { accessKeyId: found.accessKeyId, secretAccessKey: decryptSecret(found) }
+  return { accessKeyId: found.accessKeyId, secretAccessKey: secrets.get(id) ?? '' }
 }
 
-export function saveAccount(input: AccountInput): Account {
+export async function saveAccount(input: AccountInput): Promise<Account> {
+  // secrets pasted from files or web consoles often carry stray whitespace,
+  // which breaks request signing with a misleading SignatureDoesNotMatch
+  const newSecret = input.secretAccessKey ? input.secretAccessKey.trim() : undefined
+  // sealed before reading the file, so the read-modify-write below has no await in it
+  const sealed = newSecret !== undefined ? await sealSecret(newSecret, cipher) : undefined
+
   const data = read()
   const now = Date.now()
   const id = input.id ?? randomUUID()
   const existing = data.accounts.find((a) => a.id === id)
 
-  let secretFields: { secret: string; encrypted: boolean }
-  if (input.secretAccessKey) {
-    // secrets pasted from files or web consoles often carry stray whitespace,
-    // which breaks request signing with a misleading SignatureDoesNotMatch
-    secretFields = encryptSecret(input.secretAccessKey.trim())
-  } else if (existing) {
-    secretFields = { secret: existing.secret, encrypted: existing.encrypted }
-  } else {
-    secretFields = encryptSecret('')
-  }
+  let secretFields: SealedSecret
+  if (sealed) secretFields = sealed
+  else if (existing) secretFields = { secret: existing.secret, encrypted: existing.encrypted }
+  else secretFields = { secret: '', encrypted: false }
 
   const account: StoredAccount = {
     id,
@@ -130,6 +166,8 @@ export function saveAccount(input: AccountInput): Account {
     : [...data.accounts, account]
 
   write(data)
+  if (newSecret !== undefined) secrets.set(id, newSecret)
+  else if (!existing) secrets.set(id, '')
   return strip(account)
 }
 
@@ -137,8 +175,9 @@ export function deleteAccount(id: string): void {
   const data = read()
   data.accounts = data.accounts.filter((a) => a.id !== id)
   write(data)
+  secrets.delete(id)
 }
 
 export function encryptionAvailable(): boolean {
-  return secureStorageAvailable()
+  return secureStorage
 }
