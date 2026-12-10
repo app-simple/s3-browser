@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { fakeRemote } from '../testing/fakeRemote'
-import { createPool, type Lease } from './pool'
+import { createPool, PoolClosedError, type Lease } from './pool'
 
 const tree = { '/a.txt': 'hello' }
 const flush = () => new Promise((r) => setTimeout(r, 0))
@@ -38,6 +38,68 @@ describe('pool', () => {
     expect(listed).not.toBe('no answer')
     expect(server.opened).toBe(2)
     lease.release()
+  })
+
+  it('keeps an SFTP connection that other leases still use when one of them breaks', async () => {
+    const server = fakeRemote(tree)
+    const pool = createPool({ open: server.open, maxConnections: 1, perConnection: 4, idleMs: 60_000 })
+    const a = await pool.acquire('transfer')
+    const b = await pool.acquire('transfer')
+    a.release(true)
+    expect(server.closed).toBe(0)
+    expect(await b.fs.list('/')).toHaveLength(1)
+    b.release()
+  })
+
+  it('still closes a broken FTP connection, which runs one operation at a time', async () => {
+    const server = fakeRemote(tree)
+    const pool = createPool({ open: server.open, maxConnections: 2, perConnection: 1, idleMs: 60_000 })
+    ;(await pool.acquire('transfer')).release(true)
+    expect(server.closed).toBe(1)
+  })
+
+  it('waits for a free connection when the server is full before anything opened', async () => {
+    vi.useFakeTimers()
+    const server = fakeRemote(tree, { maxConnections: 1 })
+    // another pool, e.g. the one replaced after the server was edited, holds the only connection
+    const old = createPool({ open: server.open, maxConnections: 1, perConnection: 1, idleMs: 60_000 })
+    const held = await old.acquire('transfer')
+    const pool = createPool({ open: server.open, maxConnections: 4, perConnection: 1, idleMs: 60_000 })
+    let outcome = 'pending'
+    const waiting = pool.acquire('transfer').then(
+      (l) => ((outcome = 'leased'), l),
+      (e: Error) => ((outcome = e.message), undefined)
+    )
+    await vi.advanceTimersByTimeAsync(10)
+    expect(outcome).toBe('pending')
+    held.release()
+    old.retire()
+    await vi.advanceTimersByTimeAsync(60_000)
+    expect(outcome).toBe('leased')
+    ;(await waiting)?.release()
+  })
+
+  it('stops opening more connections once the server refused one while others work', async () => {
+    const server = fakeRemote(tree, { refuseBeyond: 1 })
+    const pool = createPool({ open: server.open, maxConnections: 4, perConnection: 1, idleMs: 60_000 })
+    const a = await pool.acquire('transfer')
+    const b = pool.acquire('transfer')
+    await flush()
+    expect(pool.transferLimit()).toBe(1)
+    a.release()
+    ;(await b).release()
+    const c = await pool.acquire('transfer')
+    c.release()
+    expect(server.attempts).toBe(2)
+  })
+
+  it('tells waiting requests the pool was replaced, so they can move to the new one', async () => {
+    const pool = createPool({ open: fakeRemote(tree).open, maxConnections: 1, perConnection: 1, idleMs: 60_000 })
+    const held = await pool.acquire('transfer')
+    const waiting = pool.acquire('transfer')
+    pool.retire()
+    await expect(waiting).rejects.toBeInstanceOf(PoolClosedError)
+    held.release()
   })
 
   it('gives a waiting browse request the next free slot before transfers', async () => {

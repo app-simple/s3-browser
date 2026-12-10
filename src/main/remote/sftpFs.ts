@@ -29,15 +29,21 @@ export function checkHostKey(trusted: string | undefined, seen: string): Error |
   return undefined
 }
 
-/** Fails the stream when the server sends nothing for a minute. */
-function idleGuard(onIdle: () => void): Transform {
+/**
+ * Fails the stream when the server sends nothing for a minute. Time spent waiting for the upload
+ * to take what was already received does not count: a slow uplink is not a stalled server.
+ */
+export function idleGuard(onIdle: () => void): Transform {
   let timer: ReturnType<typeof setTimeout> | undefined
   const arm = (): void => {
     clearTimeout(timer)
-    timer = setTimeout(onIdle, IDLE_TIMEOUT_MS)
+    timer = setTimeout(() => {
+      const backedUp = guard.writableLength > 0 || guard.readableLength >= guard.readableHighWaterMark
+      if (backedUp) arm()
+      else onIdle()
+    }, IDLE_TIMEOUT_MS)
   }
-  arm()
-  return new Transform({
+  const guard = new Transform({
     transform(chunk: Buffer, _enc, cb) {
       arm()
       cb(null, chunk)
@@ -51,6 +57,8 @@ function idleGuard(onIdle: () => void): Transform {
       cb(err)
     }
   })
+  arm()
+  return guard
 }
 
 const call = <T>(fn: (cb: (err: Error | null | undefined, value: T) => void) => void): Promise<T> =>

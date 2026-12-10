@@ -42,6 +42,13 @@ describe('isConnectionLimit', () => {
     expect(isConnectionLimit(new Error('421 Too Many Users - try again later'))).toBe(true)
   })
 
+  it('recognises ProFTPD saying it has reached its maximum', () => {
+    expect(isConnectionLimit(new Error('530 Sorry, the maximum number of clients (2) from your host are already connected.'))).toBe(true)
+    expect(isConnectionLimit(new Error('530 Sorry, the maximum number of allowed clients (10) are already connected.'))).toBe(true)
+    expect(isConnectionLimit(new Error('530 Sorry, the maximum number of connections (3) for your host are already connected.'))).toBe(true)
+    expect(isConnectionLimit(new Error('530 Login incorrect.'))).toBe(false)
+  })
+
   it('leaves other failures alone', () => {
     expect(isConnectionLimit(Object.assign(new Error('530 Login incorrect.'), { code: 530 }))).toBe(false)
     expect(isConnectionLimit(new Error('connect ECONNREFUSED'))).toBe(false)

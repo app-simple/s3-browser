@@ -9,6 +9,8 @@ export interface FakeRemoteOptions {
   maxConnections?: number
   /** every open fails with this error */
   failOpen?: Error
+  /** more open connections than this get a plain error, as a server refusing a login does */
+  refuseBeyond?: number
   /** reads wait this long before the data flows */
   readDelayMs?: number
 }
@@ -18,7 +20,7 @@ export interface FakeRemoteOptions {
  * ("/www": { link: "/public_html" }); folders exist implicitly. Counts connections.
  */
 export function fakeRemote(tree: FakeTree, opts: FakeRemoteOptions = {}) {
-  const stats = { opened: 0, closed: 0, open: 0 }
+  const stats = { opened: 0, closed: 0, open: 0, attempts: 0 }
   /** connections the server has dropped: like ssh2, requests on them never get an answer */
   const dropped = new Set<() => void>()
 
@@ -61,7 +63,9 @@ export function fakeRemote(tree: FakeTree, opts: FakeRemoteOptions = {}) {
   }
 
   async function open(): Promise<RemoteFs> {
+    stats.attempts++
     if (opts.failOpen) throw opts.failOpen
+    if (opts.refuseBeyond !== undefined && stats.open >= opts.refuseBeyond) throw new Error('530 Login refused')
     if (opts.maxConnections !== undefined && stats.open >= opts.maxConnections) {
       throw new ConnectionLimitError('421 Too many connections')
     }
@@ -103,6 +107,9 @@ export function fakeRemote(tree: FakeTree, opts: FakeRemoteOptions = {}) {
     dropConnections() {
       for (const drop of dropped) drop()
       dropped.clear()
+    },
+    get attempts() {
+      return stats.attempts
     },
     get opened() {
       return stats.opened

@@ -22,7 +22,7 @@ import { JobFailure, type QueueItem } from './transferQueue'
 import { buildImportItems, runImport, s3PutStream, type ImportData } from './importJob'
 import { SERVER_GONE, type RemoteRegistry } from './remote/registry'
 import { HostKeyMismatchError, UnknownHostKeyError } from './remote/types'
-import type { Lease } from './remote/pool'
+import { PoolClosedError, type Lease } from './remote/pool'
 
 interface UploadSpec {
   accountId: string
@@ -68,6 +68,56 @@ export interface FactoryDeps {
   serverName(serverId: string): string | undefined
 }
 
+/** wait before the one more try when no connection to the server could be made */
+const CONNECT_RETRY_MS = 3_000
+
+const delay = (ms: number, signal: AbortSignal): Promise<void> =>
+  new Promise((resolve, reject) => {
+    const timer = setTimeout(() => {
+      signal.removeEventListener('abort', stop)
+      resolve()
+    }, ms)
+    const stop = (): void => {
+      clearTimeout(timer)
+      reject(Object.assign(new Error('Request aborted'), { name: 'AbortError' }))
+    }
+    signal.addEventListener('abort', stop, { once: true })
+  })
+
+/**
+ * A connection for one import item. Problems that doom every item end the job once: a deleted
+ * server, a host key that is not trusted, or a server no connection can be made to (after one
+ * more try, so a brief network drop does not end a long import). Settings saved while the item
+ * waited move it to the new connections.
+ */
+export async function serverLease(
+  remote: Pick<RemoteRegistry, 'pool'>,
+  serverId: string,
+  signal: AbortSignal,
+  retryMs = CONNECT_RETRY_MS
+): Promise<Lease> {
+  let triedAgain = false
+  for (let replaced = 0; ; ) {
+    try {
+      return await remote.pool(serverId).acquire('transfer', signal)
+    } catch (err) {
+      if (signal.aborted) throw err
+      const message = err instanceof Error ? err.message : String(err)
+      if (message === SERVER_GONE || err instanceof HostKeyMismatchError || err instanceof UnknownHostKeyError) {
+        throw new JobFailure(message)
+      }
+      if (err instanceof PoolClosedError && replaced++ < 3) continue
+      if (err instanceof PoolClosedError) throw err
+      if (!triedAgain) {
+        triedAgain = true
+        await delay(retryMs, signal)
+        continue
+      }
+      throw new JobFailure(`Could not connect to the server: ${message}`)
+    }
+  }
+}
+
 export function createJobFactory(deps: FactoryDeps): JobFactory {
   const lister =
     (accountId: string, bucket: string): ListKeys =>
@@ -92,19 +142,6 @@ export function createJobFactory(deps: FactoryDeps): JobFactory {
     }
   }
 
-  /** A connection for one import item; problems that doom every item end the job once. */
-  async function serverLease(serverId: string, signal: AbortSignal): Promise<Lease> {
-    try {
-      return await deps.remote.pool(serverId).acquire('transfer', signal)
-    } catch (err) {
-      const message = err instanceof Error ? err.message : String(err)
-      if (message === SERVER_GONE || err instanceof HostKeyMismatchError || err instanceof UnknownHostKeyError) {
-        throw new JobFailure(message)
-      }
-      throw err
-    }
-  }
-
   function importRuntime(spec: ImportSpec, wake: () => void): JobRuntime {
     deps.remote.onChange((id) => {
       if (id === spec.serverId) wake()
@@ -123,7 +160,7 @@ export function createJobFactory(deps: FactoryDeps): JobFactory {
       },
       run: async (item, ctx) =>
         runImport(
-          () => serverLease(spec.serverId, ctx.signal),
+          () => serverLease(deps.remote, spec.serverId, ctx.signal),
           s3PutStream(client(spec.accountId), spec.bucket),
           item as QueueItem<ImportData>,
           ctx

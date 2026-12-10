@@ -37,7 +37,8 @@ export function entriesFromFtp(dir: string, list: FileInfo[]): RemoteEntry[] {
 export function isConnectionLimit(err: unknown): boolean {
   if (!(err instanceof Error)) return false
   if ((err as { code?: unknown }).code === 421) return true
-  return /too many (connections|users|clients)/i.test(err.message)
+  // "too many connections" (vsftpd, Pure-FTPd, FileZilla), "the maximum number of clients" (ProFTPD)
+  return /too many (connections|users|clients)|maximum number of (allowed )?(clients|connections|users)/i.test(err.message)
 }
 
 async function connect(cfg: FtpConfig): Promise<Client> {

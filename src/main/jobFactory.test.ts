@@ -3,7 +3,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import type { S3Client } from '@aws-sdk/client-s3'
 import { describe, expect, it } from 'vitest'
-import { createJobFactory } from './jobFactory'
+import { createJobFactory, serverLease } from './jobFactory'
 import { JobFailure } from './transferQueue'
 import { mkdirSync } from 'node:fs'
 import { fakeS3 } from './testing/fakeS3'
@@ -275,6 +275,86 @@ describe('import jobs', () => {
     )
     await expect(run).rejects.toBeInstanceOf(JobFailure)
     await expect(run).rejects.toThrow('The server connection used by this job no longer exists')
+  })
+
+  describe('server lease', () => {
+    const server = { id: 's1', name: 'Web', protocol: 'ftp' as const, host: 'h', port: 21, username: 'u', auth: 'password' as const, hasPassword: true, hasPassphrase: false, createdAt: 0 }
+    function registryWith(openFtp: () => Promise<ReturnType<ReturnType<typeof fakeRemote>['open']> extends Promise<infer T> ? T : never>) {
+      return createRemoteRegistry({
+        getServer: (id) => (id === 's1' ? server : undefined),
+        secrets: () => ({ password: 'pw' }),
+        readKeyFile: () => Buffer.alloc(0),
+        openFtp,
+        openSftp: openFtp
+      })
+    }
+    const signal = new AbortController().signal
+
+    it('ends the whole job once when the server refuses the login, after one more try', async () => {
+      let tries = 0
+      const reg = registryWith(async () => {
+        tries++
+        throw new Error('530 Login incorrect.')
+      })
+      const lease = serverLease(reg, 's1', signal, 0)
+      await expect(lease).rejects.toBeInstanceOf(JobFailure)
+      await expect(lease).rejects.toThrow('530 Login incorrect.')
+      expect(tries).toBe(2)
+    })
+
+    it('rides out one failed attempt, such as a brief network drop', async () => {
+      const remote = fakeRemote({ '/a.txt': 'a' })
+      let tries = 0
+      const reg = registryWith(async () => {
+        if (++tries === 1) throw new Error('connect ETIMEDOUT')
+        return remote.open()
+      })
+      const lease = await serverLease(reg, 's1', signal, 0)
+      expect(await lease.fs.list('/')).toHaveLength(1)
+      lease.release()
+    })
+
+    it('moves to the new connections when the server was edited while it waited', async () => {
+      const remote = fakeRemote({ '/a.txt': 'a' })
+      let release!: () => void
+      let first = true
+      const reg = registryWith(async () => {
+        if (first) {
+          first = false
+          await new Promise<void>((r) => (release = r))
+        }
+        return remote.open()
+      })
+      const lease = serverLease(reg, 's1', signal, 0)
+      await new Promise((r) => setTimeout(r, 0))
+      reg.invalidate('s1')
+      release()
+      const got = await lease
+      expect(await got.fs.list('/')).toHaveLength(1)
+      got.release()
+    })
+
+    it('ends the job with the deleted-server message when the server was deleted while it waited', async () => {
+      let gone = false
+      let release!: () => void
+      const reg = createRemoteRegistry({
+        getServer: (id) => (id === 's1' && !gone ? server : undefined),
+        secrets: () => ({ password: 'pw' }),
+        readKeyFile: () => Buffer.alloc(0),
+        openFtp: async () => {
+          await new Promise<void>((r) => (release = r))
+          return fakeRemote({}).open()
+        },
+        openSftp: async () => fakeRemote({}).open()
+      })
+      const lease = serverLease(reg, 's1', signal, 0)
+      await new Promise((r) => setTimeout(r, 0))
+      gone = true
+      reg.invalidate('s1')
+      release()
+      await expect(lease).rejects.toBeInstanceOf(JobFailure)
+      await expect(lease).rejects.toThrow('The server connection used by this job no longer exists')
+    })
   })
 
   it('fails the whole job when the host key changed', async () => {
