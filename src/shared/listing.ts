@@ -1,7 +1,7 @@
 import type { S3Entry } from './types'
 
 /** Entries whose name contains the filter text, ignoring case; a blank filter keeps them all. */
-export function filterEntries(entries: S3Entry[], filter: string): S3Entry[] {
+export function filterEntries<T extends { name: string }>(entries: T[], filter: string): T[] {
   const needle = filter.trim().toLowerCase()
   if (!needle) return entries
   return entries.filter((e) => e.name.toLowerCase().includes(needle))

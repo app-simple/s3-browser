@@ -7,6 +7,7 @@ import type {
   PlanSummary,
   PrefixStats,
   QueueSnapshot,
+  RemoteRef,
   S3Entry,
   ServerConnection
 } from '@shared/types'
@@ -15,6 +16,7 @@ import { filterEntries, keepVisibleSelection, shouldLoadNextPage } from '@shared
 import Sidebar from './components/Sidebar'
 import AccountDialog from './components/AccountDialog'
 import ServerDialog from './components/ServerDialog'
+import ServerPane, { REMOTE_DRAG_TYPE, type RemoteDrag } from './components/ServerPane'
 import ObjectTable from './components/ObjectTable'
 import TransferPanel from './components/TransferPanel'
 import PromptDialog from './components/PromptDialog'
@@ -30,6 +32,7 @@ import {
   TrashIcon,
   UploadIcon,
   InfoIcon,
+  PlusIcon,
   XIcon
 } from './components/Icons'
 
@@ -66,6 +69,10 @@ export default function App() {
   const [activeServerId, setActiveServerId] = useState<string | null>(null)
   // undefined: no dialog; null: a new server
   const [serverDialog, setServerDialog] = useState<ServerConnection | null | undefined>(undefined)
+  const [serverPaneOpen, setServerPaneOpen] = useState(false)
+  // an import's files are being counted on the server
+  const [counting, setCounting] = useState(false)
+  const [dropKind, setDropKind] = useState<'upload' | 'import'>('upload')
   const [prompt, setPrompt] = useState<PromptKind>(null)
   const [detailsEntry, setDetailsEntry] = useState<S3Entry | null>(null)
   const [showCopyDialog, setShowCopyDialog] = useState(false)
@@ -253,7 +260,9 @@ export default function App() {
       }
       await window.api.queue.enqueue(plan.planId, 'overwrite')
     } catch (e) {
-      setError(e instanceof Error ? e.message : String(e))
+      const message = e instanceof Error ? e.message : String(e)
+      // cancelling the count is the user's own doing, not an error
+      if (!message.includes('Counting was cancelled')) setError(message)
     }
   }
 
@@ -271,6 +280,24 @@ export default function App() {
   async function uploadPaths(paths: string[]): Promise<void> {
     if (!accountId || !bucket || paths.length === 0) return
     await startJob({ kind: 'upload', accountId, bucket, prefix, paths }, `${bucket}/${prefix}`)
+  }
+
+  async function importFromServer(serverId: string, refs: RemoteRef[]): Promise<void> {
+    if (!accountId || !bucket || refs.length === 0 || counting) return
+    setCounting(true)
+    try {
+      await startJob(
+        { kind: 'import', serverId, entries: refs, accountId, bucket, prefix },
+        `${bucket}/${prefix}`
+      )
+    } finally {
+      setCounting(false)
+    }
+  }
+
+  function openServer(id: string): void {
+    setActiveServerId(id)
+    setServerPaneOpen(true)
   }
 
   async function handleUploadFiles(): Promise<void> {
@@ -456,6 +483,7 @@ export default function App() {
     e.preventDefault()
     if (!bucket) return
     dragCounter.current += 1
+    setDropKind(e.dataTransfer.types.includes(REMOTE_DRAG_TYPE) ? 'import' : 'upload')
     setDragging(true)
   }
 
@@ -470,6 +498,16 @@ export default function App() {
     dragCounter.current = 0
     setDragging(false)
     if (!bucket) return
+    // rows dragged over from the server pane: an import, not a local upload
+    if (e.dataTransfer.types.includes(REMOTE_DRAG_TYPE)) {
+      try {
+        const drag = JSON.parse(e.dataTransfer.getData(REMOTE_DRAG_TYPE)) as RemoteDrag
+        void importFromServer(drag.serverId, drag.refs)
+      } catch {
+        setError('Could not read the dragged server entries. Use “→ To bucket” instead.')
+      }
+      return
+    }
     const paths: string[] = []
     for (const file of Array.from(e.dataTransfer.files)) {
       const p = window.api.system.pathForFile(file)
@@ -540,165 +578,198 @@ export default function App() {
         onDeleteBucket={(id, b) => void handleDeleteBucketByName(id, b)}
         servers={servers}
         activeServerId={activeServerId}
-        onSelectServer={setActiveServerId}
+        onSelectServer={openServer}
         onAddServer={() => setServerDialog(null)}
         onEditServer={(srv) => setServerDialog(srv)}
         onRemoveServer={(srv) => void handleDeleteServer(srv)}
       />
 
       <main className="main">
-        <div className="topbar">
-          <div className="crumbs">
-            {bucket ? (
-              <>
-                <span
-                  className={`crumb ${prefix === '' ? 'current' : ''}`}
-                  onClick={() => prefix !== '' && navigate('')}
-                >
-                  {bucket}
-                </span>
-                {crumbs.map((c, i) => (
-                  <span key={c.prefix} style={{ display: 'contents' }}>
-                    <span className="sep">/</span>
+        <div className="split">
+          <section className="pane">
+            <div className="topbar">
+              <div className="crumbs">
+                {bucket ? (
+                  <>
                     <span
-                      className={`crumb ${i === crumbs.length - 1 ? 'current' : ''}`}
-                      onClick={() => i !== crumbs.length - 1 && navigate(c.prefix)}
+                      className={`crumb ${prefix === '' ? 'current' : ''}`}
+                      onClick={() => prefix !== '' && navigate('')}
                     >
-                      {c.label}
+                      {bucket}
                     </span>
-                  </span>
-                ))}
-              </>
-            ) : (
-              <span style={{ color: 'var(--text-faint)' }}>No bucket selected</span>
-            )}
-          </div>
-          <span className="spacer" />
-          {bucket && (
-            <input
-              value={filter}
-              placeholder="Filter…"
-              onChange={(e) => setFilter(e.target.value)}
-              style={{ maxWidth: 200 }}
-            />
-          )}
-        </div>
-
-        {bucket && (
-          <div className="toolbar">
-            <button onClick={handleUploadFiles}><UploadIcon /> Upload files</button>
-            <button onClick={handleUploadFolder}><UploadIcon /> Upload folder</button>
-            <button onClick={() => setPrompt({ kind: 'newFolder' })}>
-              <NewFolderIcon /> New folder
-            </button>
-            <span style={{ width: 1, height: 20, background: 'var(--border)', margin: '0 4px' }} />
-            <button disabled={selectedEntries.length === 0} onClick={handleDownload}>
-              <DownloadIcon /> Download
-            </button>
-            <button disabled={selectedEntries.length === 0} onClick={() => setShowCopyDialog(true)}>
-              <CopyIcon /> Copy to…
-            </button>
-            <button
-              disabled={selectedEntries.length !== 1}
-              onClick={() => setPrompt({ kind: 'rename', entry: selectedEntries[0] })}
-            >
-              <PencilIcon /> Rename
-            </button>
-            <button
-              disabled={selectedEntries.length !== 1 || selectedEntries[0].type !== 'file'}
-              onClick={() => setDetailsEntry(selectedEntries[0])}
-            >
-              <InfoIcon /> Details
-            </button>
-            <button className="danger" disabled={selectedEntries.length === 0} onClick={handleDelete}>
-              <TrashIcon /> Delete
-            </button>
-            <span className="spacer" />
-            <button className="ghost" onClick={refresh} title="Refresh (Cmd/Ctrl+R)">
-              {loading ? <span className="spinner" /> : <RefreshIcon />}
-            </button>
-            <button className="ghost danger" onClick={handleDeleteBucket} title="Delete bucket">
-              <TrashIcon />
-            </button>
-          </div>
-        )}
-
-        {error && (
-          <div className="banner error">
-            <span style={{ flex: 1 }}>{error}</span>
-            <button className="ghost" style={{ padding: 2 }} onClick={() => setError(null)}>
-              <XIcon />
-            </button>
-          </div>
-        )}
-
-        <div
-          className="content"
-          onDragEnter={onDragEnter}
-          onDragOver={(e) => e.preventDefault()}
-          onDragLeave={onDragLeave}
-          onDrop={onDrop}
-        >
-          {dragging && <div className="drop-overlay">Drop to upload to {prefix || bucket}</div>}
-
-          {!bucket ? (
-            <div className="empty-state">
-              <h3>{accounts.length === 0 ? 'Welcome to S3 Browser' : 'Select a bucket'}</h3>
-              <p>
-                {accounts.length === 0
-                  ? 'Add a connection to Amazon S3, MinIO, Hetzner Object Storage, Backblaze B2, Wasabi or any other S3-compatible endpoint to get started.'
-                  : 'Pick a bucket from the sidebar to browse its contents.'}
-              </p>
-              {accounts.length === 0 && (
+                    {crumbs.map((c, i) => (
+                      <span key={c.prefix} style={{ display: 'contents' }}>
+                        <span className="sep">/</span>
+                        <span
+                          className={`crumb ${i === crumbs.length - 1 ? 'current' : ''}`}
+                          onClick={() => i !== crumbs.length - 1 && navigate(c.prefix)}
+                        >
+                          {c.label}
+                        </span>
+                      </span>
+                    ))}
+                  </>
+                ) : (
+                  <span style={{ color: 'var(--text-faint)' }}>No bucket selected</span>
+                )}
+              </div>
+              <span className="spacer" />
+              {bucket && (
+                <input
+                  value={filter}
+                  placeholder="Filter…"
+                  onChange={(e) => setFilter(e.target.value)}
+                  style={{ maxWidth: 200 }}
+                />
+              )}
+              {!serverPaneOpen && (
                 <button
-                  className="primary"
-                  onClick={() => {
-                    setEditing(null)
-                    setShowAccountDialog(true)
-                  }}
+                  className="ghost"
+                  title="Open a server beside the bucket"
+                  onClick={() => setServerPaneOpen(true)}
                 >
-                  Add connection
+                  <PlusIcon />
                 </button>
               )}
             </div>
-          ) : entries.length === 0 && !loading ? (
-            <div className="empty-state">
-              <h3>This folder is empty</h3>
-              <p>Drag files here or use the Upload button to add objects.</p>
+
+            {bucket && (
+              <div className="toolbar">
+                <button onClick={handleUploadFiles}><UploadIcon /> Upload files</button>
+                <button onClick={handleUploadFolder}><UploadIcon /> Upload folder</button>
+                <button onClick={() => setPrompt({ kind: 'newFolder' })}>
+                  <NewFolderIcon /> New folder
+                </button>
+                <span style={{ width: 1, height: 20, background: 'var(--border)', margin: '0 4px' }} />
+                <button disabled={selectedEntries.length === 0} onClick={handleDownload}>
+                  <DownloadIcon /> Download
+                </button>
+                <button disabled={selectedEntries.length === 0} onClick={() => setShowCopyDialog(true)}>
+                  <CopyIcon /> Copy to…
+                </button>
+                <button
+                  disabled={selectedEntries.length !== 1}
+                  onClick={() => setPrompt({ kind: 'rename', entry: selectedEntries[0] })}
+                >
+                  <PencilIcon /> Rename
+                </button>
+                <button
+                  disabled={selectedEntries.length !== 1 || selectedEntries[0].type !== 'file'}
+                  onClick={() => setDetailsEntry(selectedEntries[0])}
+                >
+                  <InfoIcon /> Details
+                </button>
+                <button className="danger" disabled={selectedEntries.length === 0} onClick={handleDelete}>
+                  <TrashIcon /> Delete
+                </button>
+                <span className="spacer" />
+                <button className="ghost" onClick={refresh} title="Refresh (Cmd/Ctrl+R)">
+                  {loading ? <span className="spinner" /> : <RefreshIcon />}
+                </button>
+                <button className="ghost danger" onClick={handleDeleteBucket} title="Delete bucket">
+                  <TrashIcon />
+                </button>
+              </div>
+            )}
+
+            {error && (
+              <div className="banner error">
+                <span style={{ flex: 1 }}>{error}</span>
+                <button className="ghost" style={{ padding: 2 }} onClick={() => setError(null)}>
+                  <XIcon />
+                </button>
+              </div>
+            )}
+
+            <div
+              className="content"
+              onDragEnter={onDragEnter}
+              onDragOver={(e) => e.preventDefault()}
+              onDragLeave={onDragLeave}
+              onDrop={onDrop}
+            >
+              {dragging && (
+                <div className="drop-overlay">
+                  Drop to {dropKind} to {prefix || bucket}
+                </div>
+              )}
+
+              {!bucket ? (
+                <div className="empty-state">
+                  <h3>{accounts.length === 0 ? 'Welcome to S3 Browser' : 'Select a bucket'}</h3>
+                  <p>
+                    {accounts.length === 0
+                      ? 'Add a connection to Amazon S3, MinIO, Hetzner Object Storage, Backblaze B2, Wasabi or any other S3-compatible endpoint to get started.'
+                      : 'Pick a bucket from the sidebar to browse its contents.'}
+                  </p>
+                  {accounts.length === 0 && (
+                    <button
+                      className="primary"
+                      onClick={() => {
+                        setEditing(null)
+                        setShowAccountDialog(true)
+                      }}
+                    >
+                      Add connection
+                    </button>
+                  )}
+                </div>
+              ) : entries.length === 0 && !loading ? (
+                <div className="empty-state">
+                  <h3>This folder is empty</h3>
+                  <p>Drag files here or use the Upload button to add objects.</p>
+                </div>
+              ) : (
+                <>
+                  <ObjectTable
+                    entries={visibleEntries}
+                    selected={selected}
+                    onToggle={toggle}
+                    onToggleAll={toggleAll}
+                    onOpenFolder={navigate}
+                    onOpenDetails={setDetailsEntry}
+                  />
+                  {filtering && visibleEntries.length === 0 && !searchingMore && !loading && (
+                    <div className="list-note">
+                      Nothing in this folder has “{filter.trim()}” in its name.
+                    </div>
+                  )}
+                  {searchingMore ? (
+                    <div className="list-note">
+                      <span className="spinner" /> Searching the rest of this folder…{' '}
+                      {entries.length.toLocaleString()} items listed
+                    </div>
+                  ) : nextToken && (
+                    <div style={{ padding: 12, textAlign: 'center' }}>
+                      <button
+                        disabled={loading}
+                        onClick={() =>
+                          accountId && bucket && loadObjects(accountId, bucket, prefix, nextToken)
+                        }
+                      >
+                        {loading ? <span className="spinner" /> : null} Load more
+                      </button>
+                    </div>
+                  )}
+                </>
+              )}
             </div>
-          ) : (
-            <>
-              <ObjectTable
-                entries={visibleEntries}
-                selected={selected}
-                onToggle={toggle}
-                onToggleAll={toggleAll}
-                onOpenFolder={navigate}
-                onOpenDetails={setDetailsEntry}
-              />
-              {filtering && visibleEntries.length === 0 && !searchingMore && !loading && (
-                <div className="list-note">
-                  Nothing in this folder has “{filter.trim()}” in its name.
-                </div>
-              )}
-              {searchingMore ? (
-                <div className="list-note">
-                  <span className="spinner" /> Searching the rest of this folder…{' '}
-                  {entries.length.toLocaleString()} items listed
-                </div>
-              ) : nextToken && (
-                <div style={{ padding: 12, textAlign: 'center' }}>
-                  <button
-                    disabled={loading}
-                    onClick={() =>
-                      accountId && bucket && loadObjects(accountId, bucket, prefix, nextToken)
-                    }
-                  >
-                    {loading ? <span className="spinner" /> : null} Load more
-                  </button>
-                </div>
-              )}
-            </>
+          </section>
+          {serverPaneOpen && (
+            <ServerPane
+              servers={servers}
+              serverId={activeServerId}
+              onPickServer={setActiveServerId}
+              onClose={() => {
+                setServerPaneOpen(false)
+                setActiveServerId(null)
+              }}
+              canImport={!!accountId && !!bucket}
+              onImport={(sid, refs) => void importFromServer(sid, refs)}
+              onAddServer={() => setServerDialog(null)}
+              counting={counting}
+              onCancelCount={() => void window.api.queue.cancelPlan()}
+            />
           )}
         </div>
 
@@ -787,9 +858,11 @@ export default function App() {
           server={serverDialog}
           onClose={() => setServerDialog(undefined)}
           onSaved={async (srv) => {
+            const created = serverDialog === null
             setServers(await window.api.servers.list())
             setServerDialog(undefined)
-            setActiveServerId(srv.id)
+            // a new server opens beside the bucket; an edited one stays where it was
+            if (created) openServer(srv.id)
           }}
         />
       )}
