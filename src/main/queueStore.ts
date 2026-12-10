@@ -54,7 +54,9 @@ export type QueueStore = ReturnType<typeof createQueueStore>
 
 /** Job ids become file names, so only a safe alphabet is accepted. */
 const ID = /^[A-Za-z0-9-]{1,64}$/
-const KINDS = new Set(['upload', 'download', 'copy', 'sync'])
+// a Record, so a new job kind does not compile until it is listed here too
+const KIND_NAMES: Record<JobKind, true> = { upload: true, download: true, copy: true, sync: true, import: true }
+const KINDS = new Set(Object.keys(KIND_NAMES))
 
 function isStoredJob(value: unknown): value is StoredJob {
   if (typeof value !== 'object' || value === null) return false

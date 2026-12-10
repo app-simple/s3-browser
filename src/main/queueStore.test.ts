@@ -2,6 +2,7 @@ import { appendFileSync, existsSync, mkdtempSync, statSync, writeFileSync } from
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { describe, expect, it } from 'vitest'
+import type { JobKind } from '@shared/types'
 import { createQueueStore, type StoredJob } from './queueStore'
 
 const queueDir = (): string => join(mkdtempSync(join(tmpdir(), 's3b-queue-')), 'queue')
@@ -39,6 +40,15 @@ describe('queue store', () => {
       [0, { status: 'done' }],
       [2, { status: 'error', error: 'Access Denied' }]
     ])
+  })
+
+  // a Record, so a new job kind does not compile here until it is listed
+  const EVERY_KIND: Record<JobKind, true> = { upload: true, download: true, copy: true, sync: true, import: true }
+
+  it.each(Object.keys(EVERY_KIND))('brings back a %s job after a restart', (kind) => {
+    const dir = queueDir()
+    createQueueStore(dir).create(job('job-1', { kind: kind as JobKind }))
+    expect(createQueueStore(dir).loadAll().map((r) => r.job.kind)).toEqual([kind])
   })
 
   it('does not trust a last line whose newline a crash never wrote', () => {
