@@ -8,7 +8,7 @@ import {
   FolderIcon,
   PauseIcon,
   PlayIcon,
-  ServerIcon,
+  RemoteIcon,
   UploadIcon,
   XIcon
 } from './Icons'
@@ -37,7 +37,7 @@ const KIND_ICON: Record<JobKind, typeof UploadIcon> = {
   download: DownloadIcon,
   copy: CopyIcon,
   sync: CopyIcon,
-  import: ServerIcon
+  import: RemoteIcon
 }
 
 function percent(job: TransferJobView): number {

@@ -7,12 +7,14 @@ import type {
   PlanSummary,
   PrefixStats,
   QueueSnapshot,
-  S3Entry
+  S3Entry,
+  ServerConnection
 } from '@shared/types'
 import { formatBytes } from '@shared/format'
 import { filterEntries, keepVisibleSelection, shouldLoadNextPage } from '@shared/listing'
 import Sidebar from './components/Sidebar'
 import AccountDialog from './components/AccountDialog'
+import ServerDialog from './components/ServerDialog'
 import ObjectTable from './components/ObjectTable'
 import TransferPanel from './components/TransferPanel'
 import PromptDialog from './components/PromptDialog'
@@ -60,6 +62,10 @@ export default function App() {
   const [queue, setQueue] = useState<QueueSnapshot>({ paused: false, jobs: [], restore: null })
   const [editing, setEditing] = useState<Account | null>(null)
   const [showAccountDialog, setShowAccountDialog] = useState(false)
+  const [servers, setServers] = useState<ServerConnection[]>([])
+  const [activeServerId, setActiveServerId] = useState<string | null>(null)
+  // undefined: no dialog; null: a new server
+  const [serverDialog, setServerDialog] = useState<ServerConnection | null | undefined>(undefined)
   const [prompt, setPrompt] = useState<PromptKind>(null)
   const [detailsEntry, setDetailsEntry] = useState<S3Entry | null>(null)
   const [showCopyDialog, setShowCopyDialog] = useState(false)
@@ -77,6 +83,7 @@ export default function App() {
   // ---------- bootstrap ----------
   useEffect(() => {
     window.api.accounts.list().then(setAccounts).catch(() => undefined)
+    window.api.servers.list().then(setServers).catch(() => undefined)
     window.api.queue.list().then(setQueue).catch(() => undefined)
     return window.api.queue.onUpdate(setQueue)
   }, [])
@@ -428,6 +435,22 @@ export default function App() {
     setShowAccountDialog(false)
   }
 
+  async function handleDeleteServer(server: ServerConnection): Promise<void> {
+    const ok = await window.api.dialog.confirm(
+      `Delete server "${server.name}"?`,
+      'Its stored password is deleted from this machine; imports from it that have not finished will fail. Files on the server are not touched.',
+      'Delete'
+    )
+    if (!ok) return
+    try {
+      await window.api.servers.remove(server.id)
+    } catch (e) {
+      setError(e instanceof Error ? e.message : String(e))
+    }
+    setServers(await window.api.servers.list())
+    if (activeServerId === server.id) setActiveServerId(null)
+  }
+
   // ---------- drag & drop ----------
   function onDragEnter(e: React.DragEvent): void {
     e.preventDefault()
@@ -515,6 +538,12 @@ export default function App() {
         onCopyBucket={(id, b) => setCopyBucket({ accountId: id, bucket: b })}
         onRemoveAccount={(acc) => void handleDeleteAccount(acc)}
         onDeleteBucket={(id, b) => void handleDeleteBucketByName(id, b)}
+        servers={servers}
+        activeServerId={activeServerId}
+        onSelectServer={setActiveServerId}
+        onAddServer={() => setServerDialog(null)}
+        onEditServer={(srv) => setServerDialog(srv)}
+        onRemoveServer={(srv) => void handleDeleteServer(srv)}
       />
 
       <main className="main">
@@ -749,6 +778,18 @@ export default function App() {
             setEditing(null)
             selectAccount(acc.id)
             await loadBuckets(acc.id)
+          }}
+        />
+      )}
+
+      {serverDialog !== undefined && (
+        <ServerDialog
+          server={serverDialog}
+          onClose={() => setServerDialog(undefined)}
+          onSaved={async (srv) => {
+            setServers(await window.api.servers.list())
+            setServerDialog(undefined)
+            setActiveServerId(srv.id)
           }}
         />
       )}

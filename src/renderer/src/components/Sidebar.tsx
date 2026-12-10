@@ -1,5 +1,5 @@
 import { useState } from 'react'
-import type { Account, BucketInfo } from '@shared/types'
+import type { Account, BucketInfo, ServerConnection } from '@shared/types'
 import ContextMenu, { type MenuItem } from './ContextMenu'
 import {
   BucketIcon,
@@ -8,6 +8,7 @@ import {
   PlusIcon,
   PencilIcon,
   RefreshIcon,
+  RemoteIcon,
   ChevronIcon
 } from './Icons'
 
@@ -27,6 +28,19 @@ interface Props {
   onCopyBucket: (accountId: string, bucket: string) => void
   onRemoveAccount: (account: Account) => void
   onDeleteBucket: (accountId: string, bucket: string) => void
+  servers: ServerConnection[]
+  activeServerId: string | null
+  onSelectServer: (id: string) => void
+  onAddServer: () => void
+  onEditServer: (server: ServerConnection) => void
+  onRemoveServer: (server: ServerConnection) => void
+}
+
+const PROTOCOL_LABEL: Record<ServerConnection['protocol'], string> = {
+  ftp: 'ftp',
+  ftps: 'ftps',
+  'ftps-implicit': 'ftps',
+  sftp: 'sftp'
 }
 
 export default function Sidebar({
@@ -44,7 +58,13 @@ export default function Sidebar({
   onNewBucket,
   onCopyBucket,
   onRemoveAccount,
-  onDeleteBucket
+  onDeleteBucket,
+  servers,
+  activeServerId,
+  onSelectServer,
+  onAddServer,
+  onEditServer,
+  onRemoveServer
 }: Props) {
   const [collapsed, setCollapsed] = useState<Record<string, boolean>>({})
   const [menu, setMenu] = useState<{ x: number; y: number; items: MenuItem[] } | null>(null)
@@ -73,6 +93,14 @@ export default function Sidebar({
       { label: 'Open', onClick: () => onSelectBucket(accountId, bucket) },
       { label: 'Copy contents to…', onClick: () => onCopyBucket(accountId, bucket) },
       { label: 'Delete bucket', danger: true, onClick: () => onDeleteBucket(accountId, bucket) }
+    ]
+  }
+
+  function serverMenu(server: ServerConnection): MenuItem[] {
+    return [
+      { label: 'Open', onClick: () => onSelectServer(server.id) },
+      { label: 'Edit server', onClick: () => onEditServer(server) },
+      { label: 'Delete server', danger: true, onClick: () => onRemoveServer(server) }
     ]
   }
 
@@ -190,6 +218,37 @@ export default function Sidebar({
             </div>
           )
         })}
+
+        <div className="sidebar-section">
+          <span className="sidebar-title">Servers</span>
+          <button className="ghost" title="New server" onClick={onAddServer} style={{ padding: 2 }}>
+            <PlusIcon size={12} />
+          </button>
+        </div>
+        {servers.length === 0 && <div className="tree-empty">FTP, FTPS and SFTP servers to import from.</div>}
+        {servers.map((srv) => (
+          <div
+            key={srv.id}
+            className={`tree-item ${activeServerId === srv.id ? 'active' : ''}`}
+            onClick={() => onSelectServer(srv.id)}
+            onContextMenu={(e) => openMenu(e, serverMenu(srv))}
+            title={`${PROTOCOL_LABEL[srv.protocol]}://${srv.username ? `${srv.username}@` : ''}${srv.host}:${srv.port}`}
+          >
+            <RemoteIcon size={14} />
+            <span className="name">{srv.name}</span>
+            <button
+              className="ghost"
+              title="Edit server"
+              onClick={(e) => {
+                e.stopPropagation()
+                onEditServer(srv)
+              }}
+              style={{ padding: 2 }}
+            >
+              <PencilIcon size={12} />
+            </button>
+          </div>
+        ))}
       </div>
 
       <div className="sidebar-foot">

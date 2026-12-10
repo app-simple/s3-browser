@@ -133,3 +133,18 @@ export const PlayIcon = ({ size = 13, className }: Props) => (
     <path d="M5 3.5l7 4.5-7 4.5Z" />
   </svg>
 )
+
+export const RemoteIcon = ({ size = 15, className }: Props) => (
+  <svg {...base(size)} className={`icon ${className ?? ''}`}>
+    <rect x="1.8" y="2.2" width="12.4" height="8.6" rx="1" />
+    <path d="M5.2 13.8h5.6M8 10.8v3" />
+    <path d="M4.4 5.4l1.8 1.4-1.8 1.4M7.6 8.2h2.6" />
+  </svg>
+)
+
+export const SymlinkIcon = ({ size = 15, className }: Props) => (
+  <svg {...base(size)} className={`icon ${className ?? ''}`} style={{ color: 'var(--text-faint)' }}>
+    <path d="M9.2 1.6H4.4a1 1 0 0 0-1 1v10.8a1 1 0 0 0 1 1h7.2a1 1 0 0 0 1-1V5l-3.4-3.4Z" />
+    <path d="M6 11.2c0-2 1.2-3 3.2-3M7.8 6.6l1.6 1.6-1.6 1.6" />
+  </svg>
+)
