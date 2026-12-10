@@ -3,6 +3,7 @@ import {
   arraySource,
   createTransferQueue,
   JobFailure,
+  MAX_GROUPED_RUNNING,
   type ItemSource,
   type JobInit,
   type QueueItem,
@@ -307,5 +308,65 @@ describe('transfer queue', () => {
     await settle()
 
     expect(a.started).toEqual([0, 1, 2, 3, 4])
+  })
+})
+
+describe('groups', () => {
+  const running = (q: ReturnType<typeof createTransferQueue>): number =>
+    q.view().reduce((sum, j) => sum + j.items.running, 0)
+
+  it('caps a group at its limit', () => {
+    const r = manual()
+    const q = createTransferQueue()
+    const group = { key: 's1', limit: () => 1 }
+    q.add(job('a', 3, r, { group }))
+    q.add(job('b', 3, r, { group }))
+    expect(running(q)).toBe(1)
+  })
+
+  it('shares the group limit between jobs of the same key', () => {
+    const r = manual()
+    const q = createTransferQueue()
+    q.add(job('a', 3, r, { group: { key: 's1', limit: () => 2 } }))
+    q.add(job('b', 3, r, { group: { key: 's1', limit: () => 2 } }))
+    expect(running(q)).toBe(2)
+  })
+
+  it('keeps one slot free from grouped jobs', () => {
+    const r = manual()
+    const q = createTransferQueue()
+    for (const key of ['a', 'b', 'c']) q.add(job(key, 4, r, { group: { key, limit: () => 4 } }))
+    q.add(job('plain', 4, r))
+    const view = q.view()
+    expect(MAX_GROUPED_RUNNING).toBe(3)
+    expect(view.filter((j) => j.id !== 'plain').reduce((sum, j) => sum + j.items.running, 0)).toBe(3)
+    expect(view.find((j) => j.id === 'plain')?.items.running).toBe(1)
+  })
+
+  it('does not take an item it cannot start', () => {
+    const r = manual()
+    const q = createTransferQueue()
+    q.add(job('a', 3, r, { group: { key: 's1', limit: () => 1 } }))
+    expect(q.view()[0].items.waiting).toBe(2)
+  })
+
+  it('starts more after wake when the limit rises', () => {
+    const r = manual()
+    const q = createTransferQueue()
+    let limit = 1
+    q.add(job('a', 3, r, { group: { key: 's1', limit: () => limit } }))
+    expect(running(q)).toBe(1)
+    limit = 2
+    q.wake()
+    expect(running(q)).toBe(2)
+  })
+
+  it('frees the group slot when an item settles', async () => {
+    const r = manual()
+    const q = createTransferQueue()
+    q.add(job('a', 3, r, { group: { key: 's1', limit: () => 1 } }))
+    r.live.get(0)?.finish()
+    await settle()
+    expect(r.started).toEqual([0, 1])
   })
 })

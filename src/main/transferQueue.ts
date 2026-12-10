@@ -7,6 +7,11 @@ import type {
 
 /** How many items transfer at the same time, across all jobs. */
 export const MAX_RUNNING = 4
+/**
+ * How many items of grouped jobs (imports from servers) run at once, across all groups:
+ * one slot always stays free for uploads, downloads and copies, even when a server hangs.
+ */
+export const MAX_GROUPED_RUNNING = 3
 /** How many waiting items a job lists in the panel before summarising the rest. */
 export const UPCOMING_SHOWN = 8
 /** Failed items listed per job; the count covers any beyond. */
@@ -60,6 +65,13 @@ export interface Settled {
   failed: { item: QueueItem; error: string }[]
 }
 
+/** Jobs sharing a key share a running limit, e.g. the connections of one server. */
+export interface JobGroup {
+  key: string
+  /** read on every dispatch; call the queue's wake() when it rises */
+  limit(): number
+}
+
 export interface JobInit<T = unknown> {
   id: string
   kind: JobKind
@@ -70,6 +82,7 @@ export interface JobInit<T = unknown> {
   source: ItemSource<T>
   run(item: QueueItem<T>, ctx: RunContext): Promise<'done' | 'skipped'>
   settled?: Settled
+  group?: JobGroup
 }
 
 export type SettledStatus = 'done' | 'skipped' | 'error' | 'cancelled'
@@ -147,6 +160,9 @@ export function createTransferQueue(hooks: QueueHooks = {}) {
   const jobs: JobState[] = []
   let paused = false
   let running = 0
+  /** running items of grouped jobs, by group key and in total */
+  const groupRunning = new Map<string, number>()
+  let groupedRunning = 0
   /** the job that got the last slot; the next slot goes to the one after it */
   let lastServed: string | undefined
 
@@ -169,12 +185,25 @@ export function createTransferQueue(hooks: QueueHooks = {}) {
     finishIfIdle(job)
   }
 
+  function countGroup(job: JobState, delta: 1 | -1): void {
+    const key = job.init.group?.key
+    if (key === undefined) return
+    groupedRunning += delta
+    groupRunning.set(key, (groupRunning.get(key) ?? 0) + delta)
+  }
+
   function pickNext(): { job: JobState; item: QueueItem } | undefined {
     if (jobs.length === 0) return undefined
     const start = lastServed === undefined ? 0 : jobs.findIndex((j) => j.init.id === lastServed) + 1
     for (let step = 0; step < jobs.length; step++) {
       const job = jobs[(start + step) % jobs.length]
       if (!active(job) || job.paused) continue
+      // checked before take(): an item that cannot start must stay in its source
+      const group = job.init.group
+      if (group) {
+        if (groupedRunning >= MAX_GROUPED_RUNNING) continue
+        if ((groupRunning.get(group.key) ?? 0) >= group.limit()) continue
+      }
       const took = job.init.source.take()
       if ('item' in took) {
         lastServed = job.init.id
@@ -200,6 +229,7 @@ export function createTransferQueue(hooks: QueueHooks = {}) {
     const entry: Running = { item, loaded: 0, controller }
     job.running.set(item.index, entry)
     running++
+    countGroup(job, 1)
     changed()
     const ctx: RunContext = {
       signal: controller.signal,
@@ -229,6 +259,7 @@ export function createTransferQueue(hooks: QueueHooks = {}) {
   function settle(job: JobState, entry: Running, status: SettledStatus, error?: string): void {
     job.running.delete(entry.item.index)
     running--
+    countGroup(job, -1)
     if (status === 'done') {
       job.done++
       job.bytesDone += entry.item.size
