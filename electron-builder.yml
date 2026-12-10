@@ -7,6 +7,11 @@ directories:
 files:
   - out/**/*
   - package.json
+  # ssh2's optional native helpers are built for Node, not Electron; ssh2 falls back to
+  # JavaScript without them, and unsigned stray binaries would only trouble code signing
+  - '!node_modules/cpu-features/**'
+  - '!node_modules/nan/**'
+  - '!node_modules/ssh2/lib/protocol/crypto/build/**'
 npmRebuild: false
 asar: true
 

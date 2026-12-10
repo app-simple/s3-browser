@@ -34,12 +34,14 @@
     "@smithy/node-http-handler": "^4.11.3",
     "basic-ftp": "^6.2.6",
     "react": "^19.2.8",
-    "react-dom": "^19.2.8"
+    "react-dom": "^19.2.8",
+    "ssh2": "^1.17.0"
   },
   "devDependencies": {
     "@types/node": "^26.3.0",
     "@types/react": "^19.2.18",
     "@types/react-dom": "^19.2.5",
+    "@types/ssh2": "^1.15.6",
     "@vitejs/plugin-react": "^6.3.1",
     "electron": "^45.7.0",
     "electron-builder": "^26.18.1",
