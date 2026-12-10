@@ -1,10 +1,10 @@
 import { app } from 'electron'
-import { readFileSync } from 'node:fs'
 import { cipher } from './electronCipher'
 import { createServerStore, type ServerStore } from './serverStore'
 import { openFtp } from './remote/ftpFs'
 import { openSftp } from './remote/sftpFs'
 import { createRemoteRegistry, type RemoteRegistry } from './remote/registry'
+import { readPrivateKey } from './remote/keyFile'
 
 let instance: { store: ServerStore; remote: RemoteRegistry } | undefined
 
@@ -16,7 +16,7 @@ export function servers(): { store: ServerStore; remote: RemoteRegistry } {
       getServer: (id) => store.get(id),
       secrets: (id) => store.secrets(id),
       // read on every connection, so a replaced key file is picked up; never sent to the renderer
-      readKeyFile: (path) => readFileSync(path),
+      readKeyFile: readPrivateKey,
       openFtp,
       openSftp
     })

@@ -66,6 +66,13 @@ describe('server store', () => {
     expect(again.secrets(saved.id).password).toBeUndefined()
   })
 
+  it('drops the stored password when certificate checks are switched off', async () => {
+    const store = createServerStore(dir(), cipher())
+    const saved = await store.save(input({ protocol: 'ftps', port: 21 }))
+    const edited = await store.save(input({ id: saved.id, protocol: 'ftps', port: 21, password: '', allowInsecureTls: true }))
+    expect(edited.hasPassword).toBe(false)
+  })
+
   it('drops the stored key passphrase when the key file changes', async () => {
     const store = createServerStore(dir(), cipher())
     const saved = await store.save(input({ auth: 'key', keyFile: '/k/a', keyPassphrase: 'kp-secret' }))

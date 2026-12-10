@@ -155,6 +155,13 @@ describe('remote registry', () => {
     expect(ftpConfigs[0].password).not.toBe('pw')
   })
 
+  it('never sends a stored password over a connection whose certificate is no longer checked', async () => {
+    const { reg, ftpConfigs } = registry([server({ protocol: 'ftps' })])
+    const base = { id: 's1', name: 'Web', protocol: 'ftps' as const, host: 'example.com', port: 21, username: 'me' }
+    await reg.test({ ...base, auth: 'password', allowInsecureTls: true })
+    expect(ftpConfigs[0].password).not.toBe('pw')
+  })
+
   it('keeps a stored key passphrase only for the same key file', async () => {
     const saved = server({ protocol: 'sftp', port: 22, auth: 'key', keyFile: '/k/id_ed25519', hasPassphrase: true })
     const base = { id: 's1', name: 'Web', protocol: 'sftp' as const, host: 'example.com', port: 22, username: 'me' }

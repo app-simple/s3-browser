@@ -36,7 +36,8 @@ export function serverInput(value: unknown): ServerInput {
   })
   const keyFile = optional(o.keyFile, (v) => {
     const s = text(v, 'key file')
-    return isAbsolute(s) && !s.includes('\0') ? s : fail('key file')
+    // a network share or device path would make the main process reach out to another machine
+    return isAbsolute(s) && !/^[\\/]{2}/.test(s) && !s.includes('\0') ? s : fail('key file')
   })
   const startPath = optional(o.startPath, (v) => {
     const s = text(v, 'start folder')

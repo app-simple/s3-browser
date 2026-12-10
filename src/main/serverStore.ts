@@ -1,32 +1,11 @@
 import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { randomUUID } from 'node:crypto'
-import type { ServerConnection, ServerInput, ServerProtocol } from '@shared/types'
+import type { ServerConnection, ServerInput } from '@shared/types'
+import { DEFAULT_PORTS, reusableSecrets } from '@shared/servers'
 import { sealSecret, unlockSecrets, type SealedSecret, type SecretCipher } from './secretVault'
 
-export const DEFAULT_PORTS: Record<ServerProtocol, number> = {
-  ftp: 21,
-  ftps: 21,
-  'ftps-implicit': 990,
-  sftp: 22
-}
-
-type Endpoint = Pick<ServerInput, 'protocol' | 'host' | 'port' | 'username' | 'keyFile'>
-
-/**
- * Which stored secrets may go with changed settings. A password belongs to one account on one
- * server, so it is only reused while protocol, host, port and user stay the same; a passphrase
- * belongs to one key file.
- */
-export function reusableSecrets(before: Endpoint, after: Endpoint): { password: boolean; keyPassphrase: boolean } {
-  const port = (e: Endpoint): number => (e.port > 0 ? e.port : DEFAULT_PORTS[e.protocol])
-  const password =
-    before.protocol === after.protocol &&
-    before.host.trim() === after.host.trim() &&
-    port(before) === port(after) &&
-    before.username.trim() === after.username.trim()
-  return { password, keyPassphrase: (before.keyFile ?? '') === (after.keyFile ?? '') }
-}
+export { DEFAULT_PORTS, reusableSecrets } from '@shared/servers'
 
 type ServerFields = Omit<ServerConnection, 'hasPassword' | 'hasPassphrase'>
 
