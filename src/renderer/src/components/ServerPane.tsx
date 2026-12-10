@@ -168,6 +168,12 @@ function Browser({
     }))
   }, [path])
 
+  // the pane is half a window wide: deep paths show "…" for the folders above the parent
+  const shownCrumbs =
+    crumbs.length > 2
+      ? [{ label: '…', path: crumbs[crumbs.length - 3].path }, ...crumbs.slice(-2)]
+      : crumbs
+
   function toggle(p: string): void {
     setSelected((s) => {
       const next = new Set(s)
@@ -206,12 +212,13 @@ function Browser({
           >
             {server.name}
           </span>
-          {crumbs.map((c, i) => (
+          {shownCrumbs.map((c, i) => (
             <span key={c.path} style={{ display: 'contents' }}>
               <span className="sep">/</span>
               <span
-                className={`crumb ${i === crumbs.length - 1 ? 'current' : ''}`}
-                onClick={() => i !== crumbs.length - 1 && void load(c.path)}
+                className={`crumb ${i === shownCrumbs.length - 1 ? 'current' : ''}`}
+                title={c.path}
+                onClick={() => i !== shownCrumbs.length - 1 && void load(c.path)}
               >
                 {c.label}
               </span>
