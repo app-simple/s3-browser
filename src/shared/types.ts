@@ -89,6 +89,21 @@ export interface ServerInput {
   hostKey?: string | null
 }
 
+/** A file, folder or link on an FTP or SFTP server; paths are absolute POSIX paths. */
+export interface RemoteEntry {
+  name: string
+  path: string
+  type: 'file' | 'folder' | 'link'
+  size: number
+  modified?: string
+}
+
+/** What the renderer selects on a server to import. */
+export interface RemoteRef {
+  path: string
+  type: 'file' | 'folder' | 'link'
+}
+
 export interface BucketInfo {
   name: string
   creationDate?: string
