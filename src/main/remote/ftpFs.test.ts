@@ -1,6 +1,7 @@
+import type { Readable } from 'node:stream'
 import { describe, expect, it } from 'vitest'
 import { FileInfo, FileType } from 'basic-ftp'
-import { entriesFromFtp, isConnectionLimit } from './ftpFs'
+import { downloadStream, entriesFromFtp, isConnectionLimit } from './ftpFs'
 
 function info(name: string, type: FileType, size = 0, modifiedAt?: Date): FileInfo {
   const f = new FileInfo(name)
@@ -53,5 +54,58 @@ describe('isConnectionLimit', () => {
     expect(isConnectionLimit(Object.assign(new Error('530 Login incorrect.'), { code: 530 }))).toBe(false)
     expect(isConnectionLimit(new Error('connect ECONNREFUSED'))).toBe(false)
     expect(isConnectionLimit('nope')).toBe(false)
+  })
+})
+
+describe('downloadStream', () => {
+  async function collect(stream: Readable): Promise<string> {
+    let text = ''
+    for await (const chunk of stream) text += String(chunk)
+    return text
+  }
+
+  it('ends only once the server has confirmed the transfer, so the connection is free again', async () => {
+    let confirm!: () => void
+    const confirmed = new Promise<void>((resolve) => (confirm = resolve))
+    const out = downloadStream(async (dest) => {
+      dest.end('hello')
+      // the data connection is done; the server's "226 Transfer complete" is still on its way
+      await confirmed
+    })
+    let ended = false
+    const text = collect(out).then((t) => {
+      ended = true
+      return t
+    })
+    await new Promise((r) => setTimeout(r, 20))
+    expect(ended).toBe(false)
+    confirm()
+    expect(await text).toBe('hello')
+  })
+
+  it('passes a failed transfer on to the reader', async () => {
+    const out = downloadStream(async (dest) => {
+      dest.write('part')
+      throw new Error('550 Failed to open file')
+    })
+    await expect(collect(out)).rejects.toThrow('550 Failed to open file')
+  })
+
+  it('stops the transfer when the reader gives up', async () => {
+    let seen: Error | undefined
+    const out = downloadStream(
+      (dest) =>
+        new Promise((_, reject) => {
+          dest.write('part')
+          dest.on('error', reject).on('close', () => reject(new Error('destination closed')))
+        }).catch((err: Error) => {
+          seen = err
+          throw err
+        })
+    )
+    out.on('error', () => undefined)
+    out.destroy(new Error('upload failed'))
+    await new Promise((r) => setTimeout(r, 20))
+    expect(seen).toBeDefined()
   })
 })

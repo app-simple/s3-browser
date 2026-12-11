@@ -1,4 +1,4 @@
-import { PassThrough, type Readable } from 'node:stream'
+import { PassThrough, type Readable, type Writable } from 'node:stream'
 import { Client, FileType, type FileInfo } from 'basic-ftp'
 import type { RemoteEntry } from '@shared/types'
 import { ConnectionLimitError, isPlainName, joinRemote, type RemoteFs } from './types'
@@ -70,6 +70,34 @@ async function connect(cfg: FtpConfig): Promise<Client> {
   }
 }
 
+/**
+ * The file's data as a stream that ends only once the download has settled. basic-ftp ends its
+ * destination as soon as the data connection is done, but the server confirms the transfer
+ * ("226") afterwards on the control connection: whoever reads to the end would otherwise hand the
+ * connection on while it is still busy, and basic-ftp closes a client given a second task.
+ */
+export function downloadStream(download: (dest: Writable) => Promise<unknown>): PassThrough {
+  const wire = new PassThrough()
+  const out = new PassThrough()
+  wire.pipe(out, { end: false })
+  const drained = new Promise<void>((resolve) => wire.once('end', resolve))
+  // a reader that gives up stops the transfer
+  out.once('close', () => {
+    if (!wire.readableEnded) wire.destroy()
+  })
+  download(wire).then(
+    async () => {
+      await drained
+      out.end()
+    },
+    (err: unknown) => {
+      wire.destroy()
+      out.destroy(err instanceof Error ? err : new Error(String(err)))
+    }
+  )
+  return out
+}
+
 /** One FTP or FTPS connection. It runs one command at a time; the pool hands it to one user. */
 export async function openFtp(cfg: FtpConfig): Promise<RemoteFs> {
   const client = await connect(cfg)
@@ -93,24 +121,20 @@ export async function openFtp(cfg: FtpConfig): Promise<RemoteFs> {
     },
 
     async read(path, signal): Promise<Readable> {
-      const out = new PassThrough()
+      const aborted = (): Error => Object.assign(new Error('Transfer aborted'), { name: 'AbortError' })
+      if (signal.aborted) {
+        client.close()
+        return new PassThrough().destroy(aborted())
+      }
       const stop = (): void => {
         // the connection is mid-transfer: closing it is the only way to stop the server
         client.close()
-        out.destroy(Object.assign(new Error('Transfer aborted'), { name: 'AbortError' }))
+        out.destroy(aborted())
       }
-      if (signal.aborted) {
-        stop()
-        return out
-      }
-      signal.addEventListener('abort', stop, { once: true })
-      client.downloadTo(out, path).then(
-        () => signal.removeEventListener('abort', stop),
-        (err: unknown) => {
-          signal.removeEventListener('abort', stop)
-          out.destroy(err instanceof Error ? err : new Error(String(err)))
-        }
+      const out = downloadStream((dest) =>
+        client.downloadTo(dest, path).finally(() => signal.removeEventListener('abort', stop))
       )
+      signal.addEventListener('abort', stop, { once: true })
       return out
     },
 
